@@ -13,5 +13,8 @@ wheels/
 logs/
 run/
 
+# Persistent UPnP boot identifier
+services/ssdp/.ssdp_bootid
+
 # Large packet captures: keep them out of git (attach to releases instead)
 experiments/captures/large/

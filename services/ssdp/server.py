@@ -95,7 +95,8 @@ def alive_burst_interval():
 
 
 def alive_renewal_interval(max_age=MAX_AGE):
-    return random.random() * (max_age / 2)
+    minimum = max_age / 4
+    return minimum + random.random() * (max_age / 2 - minimum)
 
 
 def send_alive_burst(ssdp_server, stop_event):
@@ -172,14 +173,24 @@ def config_id_for_description(device_id, friendly_name):
     return zlib.crc32(without_config) % 0xFFFFFF + 1
 
 
-def parse_search_request(data, is_unicast=False):
+def parse_search_request(data, is_unicast=False, local_ip=None, hostname=None):
     try:
         headers = parse_headers(data)
     except (ValueError, UnicodeDecodeError):
         return None
     if not data.startswith(b"M-SEARCH * HTTP/1.1\r\n"):
         return None
-    if headers.get("host", "").lower() != f"{SSDP_GROUP}:{SSDP_PORT}":
+    host_header = headers.get("host", "").lower()
+    if is_unicast:
+        local_hostname = (hostname or socket.gethostname()).lower()
+        valid_hosts = {
+            f"{address.lower()}:{SSDP_PORT}"
+            for address in (local_ip, local_hostname)
+            if address
+        }
+        if host_header not in valid_hosts:
+            return None
+    elif host_header != f"{SSDP_GROUP}:{SSDP_PORT}":
         return None
     if headers.get("man", "").strip('"').lower() != "ssdp:discover":
         return None
@@ -251,6 +262,8 @@ class UPnPSSDPServer(SSDPServer):
         multicast_ttl=DEFAULT_MULTICAST_TTL,
     ):
         self.device_id = device_id
+        self.local_ip = local_ip
+        self.hostname = socket.gethostname()
         self.boot_id = boot_id
         self.config_id = config_id
         self.targets = search_targets("ssdp:all", device_id)
@@ -286,7 +299,12 @@ class UPnPSSDPServer(SSDPServer):
         self._timer_lock = threading.Lock()
 
     def on_recv(self, data, address, is_unicast=False):
-        search = parse_search_request(data, is_unicast=is_unicast)
+        search = parse_search_request(
+            data,
+            is_unicast=is_unicast,
+            local_ip=self.local_ip,
+            hostname=self.hostname,
+        )
         if search is None:
             return
         requested_target, mx = search

@@ -100,8 +100,9 @@ Qualitative plus one timing per protocol:
 
 mDNS goodbyes can be found with the filter `mdns && dns.resp.ttl == 0`. SSDP sends its
 first alive after a random 0-100 ms startup delay, then repeats the complete alive set two
-or three times with 200-500 ms gaps. Later sets renew at a random interval below half of
-`max-age`; byebye is sent when the server stops. The client counts cached devices by UUID,
+or three times with 200-500 ms gaps. Later sets renew at a random interval from one quarter
+of `max-age` to strictly below one half; byebye is sent when the server stops. The client
+counts cached devices by UUID,
 and matching `ssdp:byebye` removes the UUID. It listens only during its seven-second
 discovery run, so arrival/departure events outside that window are not detected by this
 short-lived client.

@@ -29,8 +29,11 @@ handling for UPnP M-SEARCH responses and alive/byebye announcements. Multicast T
 to 2 and can be changed with `SSDP_MULTICAST_TTL`. Responses to multicast searches are
 delayed randomly within MX (capped at five seconds); unicast searches without MX are
 answered within one second. The server sends two or three complete alive sets with
-200-500 ms gaps, starting after 0-100 ms, and renews at a random interval below half of
-`max-age`. The client counts devices by UUID and only tracks its configured `DEVICE_TYPE`.
+200-500 ms gaps, starting after 0-100 ms, and renews at a random interval from one quarter
+of `max-age` to strictly below one half. Unicast `HOST` must name the
+device's own IPv4 address or hostname on port 1900; multicast searches use
+`239.255.255.250:1900`. The client counts devices by UUID and only tracks its configured
+`DEVICE_TYPE`.
 It listens for seven seconds; this is longer than its MX window but is not a full cache
 lifetime.
 
@@ -46,7 +49,8 @@ Discovery timings include protocol/library delays as well as network delay:
   7 s.
 - SSDP uses MX 2 s in the client (server delay 0-2 s); a unicast query without MX is
   answered within 1 s. The client listens for 7 s. Alive announcements start after 0-100
-  ms, repeat two or three times with 200-500 ms gaps, and renew below half of max-age.
+  ms, repeat two or three times with 200-500 ms gaps, and renew from one quarter of
+  max-age to strictly below half.
 - Zeroconf 0.154.0 adds a random 150-250 ms before its first service-registration probe,
   sends three probes 500 ms apart, then sends three registration announcements 225 ms
   apart. It may also delay/coalesce multicast responses, with aggregation windows of

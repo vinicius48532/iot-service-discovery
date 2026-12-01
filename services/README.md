@@ -51,7 +51,8 @@ On the Alpine nodes you normally do not call these directly: use the scripts in
 - SSDP uses MX-limited random response delays; unicast M-SEARCH without MX is answered
   within one second. Multicast TTL defaults to 2 and is configurable with
   `SSDP_MULTICAST_TTL`. Alive sets start after 0-100 ms, repeat two or three times with
-  200-500 ms gaps, and renew at a randomized interval below half of `max-age`. The client
+  200-500 ms gaps, and renew at a randomized interval from one quarter to below half of
+  `max-age`. The client
   listens for alive and byebye notifications during its fixed seven-second discovery
   window.
 - CoAP `/.well-known/core` supports RFC 6690 filters for `href`, `rt`, `if`, and extension

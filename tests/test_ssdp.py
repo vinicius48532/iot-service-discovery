@@ -34,6 +34,13 @@ class SSDPTests(unittest.TestCase):
             b"ST: ssdp:all\r\n\r\n"
         )
         self.assertEqual(server.parse_search_request(request), ("ssdp:all", 5))
+        self.assertIsNone(
+            server.parse_search_request(
+                request.replace(
+                    b"239.255.255.250:1900", b"192.0.2.99:1900"
+                )
+            )
+        )
         self.assertIsNone(server.parse_search_request(request.replace(b"MX: 12", b"MX: 0")))
         self.assertIsNone(server.parse_search_request(request.replace(b"ssdp:discover", b"ssdp:alive")))
         self.assertIsNone(server.parse_search_request(request.replace(b"MX: 12\r\n", b"")))
@@ -42,17 +49,48 @@ class SSDPTests(unittest.TestCase):
     def test_unicast_msearch_without_mx_is_accepted_with_one_second_window(self):
         request = (
             b"M-SEARCH * HTTP/1.1\r\n"
-            b"HOST: 239.255.255.250:1900\r\n"
+            b"HOST: 192.0.2.1:1900\r\n"
             b'MAN: "ssdp:discover"\r\n'
             b"ST: ssdp:all\r\n\r\n"
         )
         self.assertIsNone(server.parse_search_request(request))
         self.assertEqual(
-            server.parse_search_request(request, is_unicast=True), ("ssdp:all", 1)
+            server.parse_search_request(
+                request, is_unicast=True, local_ip="192.0.2.1", hostname="device"
+            ),
+            ("ssdp:all", 1),
+        )
+        hostname_request = request.replace(b"192.0.2.1", b"device")
+        self.assertEqual(
+            server.parse_search_request(
+                hostname_request,
+                is_unicast=True,
+                local_ip="192.0.2.1",
+                hostname="device",
+            ),
+            ("ssdp:all", 1),
+        )
+        self.assertIsNone(
+            server.parse_search_request(
+                request.replace(b"192.0.2.1", b"192.0.2.99"),
+                is_unicast=True,
+                local_ip="192.0.2.1",
+                hostname="device",
+            )
+        )
+        self.assertIsNone(
+            server.parse_search_request(
+                request.replace(b"192.0.2.1:1900", b"192.0.2.1:1901"),
+                is_unicast=True,
+                local_ip="192.0.2.1",
+                hostname="device",
+            )
         )
 
         ssdp_server = server.UPnPSSDPServer.__new__(server.UPnPSSDPServer)
         ssdp_server.device_id = uuid.uuid4()
+        ssdp_server.local_ip = "192.0.2.1"
+        ssdp_server.hostname = "device"
         ssdp_server._timers = []
         ssdp_server._timer_lock = threading.Lock()
         timer = Mock()
@@ -93,10 +131,15 @@ class SSDPTests(unittest.TestCase):
         with patch.object(server.random, "randint", return_value=3):
             self.assertEqual(server.alive_burst_size(), 3)
         with patch.object(server.random, "random", return_value=0.4):
-            self.assertEqual(server.alive_renewal_interval(1800), 360)
+            self.assertEqual(server.alive_renewal_interval(1800), 630)
+        with patch.object(server.random, "random", return_value=0):
+            self.assertEqual(server.alive_renewal_interval(1800), 450)
+        with patch.object(server.random, "random", return_value=0.999999):
+            self.assertLess(server.alive_renewal_interval(1800), 900)
         self.assertGreaterEqual(server.initial_alive_delay(), 0)
         self.assertLessEqual(server.initial_alive_delay(), 0.1)
         self.assertIn(server.alive_burst_size(), (2, 3))
+        self.assertGreaterEqual(server.alive_renewal_interval(1800), 450)
         self.assertLess(server.alive_renewal_interval(1800), 900)
 
     def test_alive_burst_sends_the_selected_number_of_sets(self):
