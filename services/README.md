@@ -43,13 +43,20 @@ On the Alpine nodes you normally do not call these directly: use the scripts in
   answers valid M-SEARCH requests with HTTP 200 responses, and serves the UPnP device
   description at `/description.xml`. It sends `ssdp:byebye` when stopped.
 - **SSDP client**: uses `ssdpy` to construct M-SEARCH packets, accepts matching device
-  responses, listens for alive/byebye announcements, and parses the device descriptions.
+  responses for `DEVICE_TYPE`, tracks devices by UUID and BOOTID, listens for matching
+  alive/byebye announcements, and parses the device descriptions.
 
 ## Good to know
 
-- SSDP uses MX-limited random response delays; announcements are sent at startup and
-  renewed every 40% of `max-age` (currently 720 seconds). The client listens for alive and
-  byebye notifications during its fixed seven-second discovery window.
+- SSDP uses MX-limited random response delays; unicast M-SEARCH without MX is answered
+  within one second. Multicast TTL defaults to 2 and is configurable with
+  `SSDP_MULTICAST_TTL`. Alive sets start after 0-100 ms, repeat two or three times with
+  200-500 ms gaps, and renew at a randomized interval below half of `max-age`. The client
+  listens for alive and byebye notifications during its fixed seven-second discovery
+  window.
+- CoAP `/.well-known/core` supports RFC 6690 filters for `href`, `rt`, `if`, and extension
+  attributes. Multiple filters are combined; a trailing `*` matches a value prefix, and
+  multicast requests with no matching links receive no response.
 - mDNS advertises TCP port 8080 for discovery testing; no application is listening on that
   port.
 - CoAP sends NON GET discovery requests to `224.0.1.187:5683`, collects responses for 7 s,

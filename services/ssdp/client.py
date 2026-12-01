@@ -76,12 +76,24 @@ def parse_search_response(data, expected_target=DEVICE_TYPE):
         return None
     if headers.get("st") != expected_target:
         return None
-    if not headers.get("usn") or not headers.get("location"):
+    if (
+        not device_uuid_from_usn(headers.get("usn", ""), expected_target)
+        or not headers.get("location")
+    ):
         return None
     return headers
 
 
-def parse_notification(data):
+def device_uuid_from_usn(usn, expected_target=DEVICE_TYPE):
+    uuid_target, separator, advertised_target = usn.partition("::")
+    if not separator or advertised_target != expected_target:
+        return None
+    if not uuid_target.startswith("uuid:") or not uuid_target[5:]:
+        return None
+    return uuid_target[5:]
+
+
+def parse_notification(data, expected_target=DEVICE_TYPE):
     try:
         headers = parse_headers(data)
     except (ValueError, UnicodeDecodeError):
@@ -90,9 +102,35 @@ def parse_notification(data):
         return None
     if headers.get("nts", "").lower() not in ("ssdp:alive", "ssdp:byebye"):
         return None
-    if not headers.get("nt") or not headers.get("usn"):
+    if headers.get("nt") != expected_target:
+        return None
+    if not device_uuid_from_usn(headers.get("usn", ""), expected_target):
         return None
     return headers
+
+
+def update_device_cache(cache, headers, address, max_age, now=None):
+    device_id = device_uuid_from_usn(headers.get("usn", ""))
+    if device_id is None:
+        return None, False, None
+    previous = cache.get(device_id)
+    previous_boot_id = previous.get("boot_id") if previous else None
+    cache[device_id] = {
+        "usn": headers["usn"],
+        "target": headers.get("st", headers.get("nt", DEVICE_TYPE)),
+        "location": headers.get("location"),
+        "boot_id": headers.get("bootid.upnp.org"),
+        "ip": address[0],
+        "expires": (time.monotonic() if now is None else now) + max_age,
+    }
+    return device_id, previous is None, previous_boot_id
+
+
+def remove_device_from_cache(cache, usn):
+    device_id = device_uuid_from_usn(usn)
+    if device_id is None:
+        return None
+    return cache.pop(device_id, None)
 
 
 def build_msearch():
@@ -169,7 +207,6 @@ def main():
     next_search = time.monotonic()
     searches_sent = 0
     cache = {}
-    boot_ids = {}
     print(f"Buscando {DEVICE_TYPE} na interface {local_ip}...")
 
     try:
@@ -199,64 +236,55 @@ def main():
                     headers = parse_search_response(data)
                     if headers is None:
                         continue
-                    target = headers["st"]
-                    usn = headers["usn"]
                     max_age = max_age_from_headers(headers)
-                    key = (usn, target)
-                    is_new = key not in cache
-                    cache[key] = {
-                        "usn": usn,
-                        "target": target,
-                        "location": headers["location"],
-                        "boot_id": headers.get("bootid.upnp.org"),
-                        "ip": address[0],
-                        "expires": time.monotonic() + (max_age or 0),
-                    }
+                    if max_age is None:
+                        continue
+                    device_id, is_new, previous_boot_id = update_device_cache(
+                        cache, headers, address, max_age
+                    )
+                    if (
+                        previous_boot_id
+                        and headers.get("bootid.upnp.org")
+                        and previous_boot_id != headers["bootid.upnp.org"]
+                    ):
+                        print(
+                            f"[RESTARTED] {device_id}: BOOTID "
+                            f"{previous_boot_id} -> {headers['bootid.upnp.org']}"
+                        )
                     if is_new:
-                        print(f"[FOUND] {usn}\n        LOCATION: {headers['location']}")
+                        print(
+                            f"[FOUND] {headers['usn']}\n"
+                            f"        LOCATION: {headers['location']}"
+                        )
                 else:
                     headers = parse_notification(data)
                     if headers is None:
                         continue
-                    usn = headers["usn"]
-                    target = headers["nt"]
                     nts = headers["nts"].lower()
-                    uuid_key = usn.split("::", 1)[0]
-                    boot_id = headers.get("bootid.upnp.org")
                     if nts == "ssdp:byebye":
-                        for key, record in list(cache.items()):
-                            if record["usn"] == usn and record["target"] == target:
-                                del cache[key]
-                                print(f"[REMOVED] {usn} ({target})")
+                        removed = remove_device_from_cache(cache, headers["usn"])
+                        if removed:
+                            print(f"[REMOVED] {headers['usn']} ({headers['nt']})")
                         continue
-
-                    previous_boot_id = boot_ids.get(uuid_key)
-                    if boot_id and previous_boot_id and boot_id != previous_boot_id:
-                        for key, record in list(cache.items()):
-                            if record["usn"].split("::", 1)[0] == uuid_key:
-                                del cache[key]
-                        print(f"[RESTARTED] {uuid_key}: BOOTID {previous_boot_id} -> {boot_id}")
-                    if boot_id:
-                        boot_ids[uuid_key] = boot_id
 
                     max_age = max_age_from_headers(headers)
                     if max_age is None:
                         continue
-                    key = (usn, target)
-                    cache[key] = {
-                        "usn": usn,
-                        "target": target,
-                        "location": headers.get("location"),
-                        "boot_id": boot_id,
-                        "ip": address[0],
-                        "expires": time.monotonic() + max_age,
-                    }
-                    print(f"[ALIVE] {usn} ({target})")
+                    device_id, _, previous_boot_id = update_device_cache(
+                        cache, headers, address, max_age
+                    )
+                    boot_id = headers.get("bootid.upnp.org")
+                    if previous_boot_id and boot_id and boot_id != previous_boot_id:
+                        print(
+                            f"[RESTARTED] {device_id}: BOOTID "
+                            f"{previous_boot_id} -> {boot_id}"
+                        )
+                    print(f"[ALIVE] {headers['usn']} ({headers['nt']})")
     finally:
         listener.close()
         ssdp_client.sock.close()
 
-    print(f"\n{len(cache)} entrada(s) SSDP em cache")
+    print(f"\n{len(cache)} dispositivo(s) SSDP em cache")
     described_locations = set()
     for record in cache.values():
         print(f"USN:      {record['usn']}")

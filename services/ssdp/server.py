@@ -23,6 +23,7 @@ SSDP_GROUP = "239.255.255.250"
 SSDP_PORT = 1900
 HTTP_PORT = 8000
 MAX_AGE = 1800
+DEFAULT_MULTICAST_TTL = 2
 SERVER_HEADER = "Linux/1.0 UPnP/2.0 iot-service-discovery/0.1"
 XML_NAMESPACE = "urn:schemas-upnp-org:device-1-0"
 
@@ -68,6 +69,44 @@ def get_local_ip():
     except OSError:
         pass
     raise RuntimeError("Nenhum endereço IPv4 válido encontrado")
+
+
+def configured_multicast_ttl():
+    value = os.environ.get("SSDP_MULTICAST_TTL", str(DEFAULT_MULTICAST_TTL))
+    try:
+        ttl = int(value)
+    except ValueError as error:
+        raise ValueError("SSDP_MULTICAST_TTL deve ser um inteiro entre 0 e 255") from error
+    if not 0 <= ttl <= 255:
+        raise ValueError("SSDP_MULTICAST_TTL deve ser um inteiro entre 0 e 255")
+    return ttl
+
+
+def initial_alive_delay():
+    return random.uniform(0, 0.1)
+
+
+def alive_burst_size():
+    return random.randint(2, 3)
+
+
+def alive_burst_interval():
+    return random.uniform(0.2, 0.5)
+
+
+def alive_renewal_interval(max_age=MAX_AGE):
+    return random.random() * (max_age / 2)
+
+
+def send_alive_burst(ssdp_server, stop_event):
+    burst_size = alive_burst_size()
+    for attempt in range(burst_size):
+        try:
+            ssdp_server.send_alive()
+        except OSError as error:
+            print(f"[SSDP] Falha ao anunciar alive: {error}")
+        if attempt < burst_size - 1 and stop_event.wait(alive_burst_interval()):
+            return
 
 
 def get_interface_mac(ifname="eth0"):
@@ -133,7 +172,7 @@ def config_id_for_description(device_id, friendly_name):
     return zlib.crc32(without_config) % 0xFFFFFF + 1
 
 
-def parse_search_request(data):
+def parse_search_request(data, is_unicast=False):
     try:
         headers = parse_headers(data)
     except (ValueError, UnicodeDecodeError):
@@ -147,10 +186,16 @@ def parse_search_request(data):
     target = headers.get("st")
     if not target:
         return None
-    try:
-        mx = int(headers["mx"])
-    except (KeyError, ValueError):
-        return None
+    if "mx" not in headers:
+        if not is_unicast:
+            return None
+        # UPnP DA 2.0 permits unicast M-SEARCH without MX; answer within 1 s.
+        mx = 1
+    else:
+        try:
+            mx = int(headers["mx"])
+        except ValueError:
+            return None
     if mx < 1:
         return None
     return target, min(mx, 5)
@@ -196,7 +241,15 @@ def build_byebye(target, usn, boot_id, config_id):
 
 
 class UPnPSSDPServer(SSDPServer):
-    def __init__(self, device_id, location, local_ip, boot_id, config_id):
+    def __init__(
+        self,
+        device_id,
+        location,
+        local_ip,
+        boot_id,
+        config_id,
+        multicast_ttl=DEFAULT_MULTICAST_TTL,
+    ):
         self.device_id = device_id
         self.boot_id = boot_id
         self.config_id = config_id
@@ -219,18 +272,27 @@ class UPnPSSDPServer(SSDPServer):
             socket.IP_MULTICAST_IF,
             socket.inet_aton(local_ip),
         )
+        self.sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, multicast_ttl)
+        packet_info_option = getattr(socket, "IP_PKTINFO", None)
+        self._packet_info_enabled = False
+        if packet_info_option is not None and hasattr(self.sock, "recvmsg"):
+            try:
+                self.sock.setsockopt(socket.IPPROTO_IP, packet_info_option, 1)
+                self._packet_info_enabled = True
+            except OSError:
+                pass
         self.sock.settimeout(0.5)
         self._timers = []
         self._timer_lock = threading.Lock()
 
-    def on_recv(self, data, address):
-        search = parse_search_request(data)
+    def on_recv(self, data, address, is_unicast=False):
+        search = parse_search_request(data, is_unicast=is_unicast)
         if search is None:
             return
         requested_target, mx = search
         for target, usn in search_targets(requested_target, self.device_id):
             timer = threading.Timer(
-                random.uniform(0, mx),
+                random.random() * mx,
                 self._send_search_response_and_remove_timer,
                 args=(target, usn, address),
             )
@@ -258,14 +320,25 @@ class UPnPSSDPServer(SSDPServer):
     def serve_forever(self):
         while not self.stopped:
             try:
-                data, address = self.sock.recvfrom(8192)
+                is_unicast = False
+                if self._packet_info_enabled:
+                    data, ancillary, _, address = self.sock.recvmsg(
+                        8192, socket.CMSG_SPACE(struct.calcsize("I4s4s"))
+                    )
+                    for level, kind, packet_info in ancillary:
+                        if level == socket.IPPROTO_IP and kind == socket.IP_PKTINFO:
+                            _, _, destination = struct.unpack("I4s4s", packet_info[:12])
+                            is_unicast = destination != socket.inet_aton(SSDP_GROUP)
+                            break
+                else:
+                    data, address = self.sock.recvfrom(8192)
             except socket.timeout:
                 continue
             except OSError:
                 if self.stopped:
                     break
                 raise
-            self.on_recv(data, address)
+            self.on_recv(data, address, is_unicast=is_unicast)
 
     def shutdown(self):
         self.stopped = True
@@ -327,7 +400,14 @@ def main():
     location = f"http://{local_ip}:{HTTP_PORT}/description.xml"
 
     DescriptionHandler.xml = build_description_xml(device_id, friendly_name, config_id)
-    ssdp_server = UPnPSSDPServer(device_id, location, local_ip, boot_id, config_id)
+    ssdp_server = UPnPSSDPServer(
+        device_id,
+        location,
+        local_ip,
+        boot_id,
+        config_id,
+        multicast_ttl=configured_multicast_ttl(),
+    )
     http_server = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), DescriptionHandler)
     http_server.daemon_threads = True
     http_thread = threading.Thread(target=http_server.serve_forever, daemon=True)
@@ -352,14 +432,11 @@ def main():
     print(f"Description: {location}; BOOTID={boot_id} CONFIGID={config_id}")
 
     try:
-        if stop_event.wait(random.uniform(0, 5)):
+        if stop_event.wait(initial_alive_delay()):
             return
         while not stop_event.is_set():
-            try:
-                ssdp_server.send_alive()
-            except OSError as error:
-                print(f"[SSDP] Falha ao anunciar alive: {error}")
-            stop_event.wait(MAX_AGE * 0.4)
+            send_alive_burst(ssdp_server, stop_event)
+            stop_event.wait(alive_renewal_interval())
     finally:
         try:
             ssdp_server.send_byebye()

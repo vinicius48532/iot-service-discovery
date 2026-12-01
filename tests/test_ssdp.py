@@ -1,5 +1,7 @@
+import os
 import sys
 import tempfile
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -36,6 +38,76 @@ class SSDPTests(unittest.TestCase):
         self.assertIsNone(server.parse_search_request(request.replace(b"ssdp:discover", b"ssdp:alive")))
         self.assertIsNone(server.parse_search_request(request.replace(b"MX: 12\r\n", b"")))
         self.assertIsNone(server.parse_search_request(b"invalid"))
+
+    def test_unicast_msearch_without_mx_is_accepted_with_one_second_window(self):
+        request = (
+            b"M-SEARCH * HTTP/1.1\r\n"
+            b"HOST: 239.255.255.250:1900\r\n"
+            b'MAN: "ssdp:discover"\r\n'
+            b"ST: ssdp:all\r\n\r\n"
+        )
+        self.assertIsNone(server.parse_search_request(request))
+        self.assertEqual(
+            server.parse_search_request(request, is_unicast=True), ("ssdp:all", 1)
+        )
+
+        ssdp_server = server.UPnPSSDPServer.__new__(server.UPnPSSDPServer)
+        ssdp_server.device_id = uuid.uuid4()
+        ssdp_server._timers = []
+        ssdp_server._timer_lock = threading.Lock()
+        timer = Mock()
+        with patch.object(server.threading, "Timer", return_value=timer) as create_timer:
+            with patch.object(server.random, "random", return_value=0.9):
+                ssdp_server.on_recv(
+                    request, ("192.0.2.2", 1900), is_unicast=True
+                )
+        self.assertEqual(create_timer.call_args.args[0], 0.9)
+        self.assertLessEqual(create_timer.call_args.args[0], 1)
+
+    def test_multicast_ttl_is_configurable_and_applied_to_ssdpy_socket(self):
+        with patch.dict(os.environ, {"SSDP_MULTICAST_TTL": "7"}):
+            self.assertEqual(server.configured_multicast_ttl(), 7)
+
+        def initialize_ssdpy(instance, *args, **kwargs):
+            instance.sock = Mock()
+
+        with patch.object(server.SSDPServer, "__init__", initialize_ssdpy):
+            ssdp_server = server.UPnPSSDPServer(
+                uuid.uuid4(),
+                "http://192.0.2.1:8000/description.xml",
+                "192.0.2.1",
+                1,
+                1,
+                multicast_ttl=7,
+            )
+        ssdp_server.sock.setsockopt.assert_any_call(
+            server.socket.IPPROTO_IP,
+            server.socket.IP_MULTICAST_TTL,
+            7,
+        )
+
+    def test_alive_announcement_timing_uses_short_bursts_and_random_renewal(self):
+        with patch.object(server.random, "uniform", side_effect=[0.05, 0.3]):
+            self.assertEqual(server.initial_alive_delay(), 0.05)
+            self.assertEqual(server.alive_burst_interval(), 0.3)
+        with patch.object(server.random, "randint", return_value=3):
+            self.assertEqual(server.alive_burst_size(), 3)
+        with patch.object(server.random, "random", return_value=0.4):
+            self.assertEqual(server.alive_renewal_interval(1800), 360)
+        self.assertGreaterEqual(server.initial_alive_delay(), 0)
+        self.assertLessEqual(server.initial_alive_delay(), 0.1)
+        self.assertIn(server.alive_burst_size(), (2, 3))
+        self.assertLess(server.alive_renewal_interval(1800), 900)
+
+    def test_alive_burst_sends_the_selected_number_of_sets(self):
+        fake_event = Mock()
+        fake_event.wait.return_value = False
+        fake_server = Mock()
+        with patch.object(server, "alive_burst_size", return_value=3):
+            with patch.object(server, "alive_burst_interval", return_value=0.3):
+                server.send_alive_burst(fake_server, fake_event)
+        self.assertEqual(fake_server.send_alive.call_count, 3)
+        self.assertEqual(fake_event.wait.call_count, 2)
 
     def test_ssdp_all_maps_to_the_three_usns(self):
         device_id = uuid.uuid4()
@@ -122,6 +194,57 @@ class SSDPTests(unittest.TestCase):
             60,
         )
         self.assertIsNone(client.max_age_from_headers({"cache-control": "max-age=invalid"}))
+
+    def test_client_cache_filters_device_type_counts_uuid_and_tracks_search_bootid(self):
+        device_id = str(uuid.uuid4())
+        usn = f"uuid:{device_id}::{server.DEVICE_TYPE}"
+        headers = {
+            "st": server.DEVICE_TYPE,
+            "usn": usn,
+            "location": "http://192.0.2.1:8000/description.xml",
+            "bootid.upnp.org": "4",
+        }
+        cache = {}
+        self.assertEqual(
+            client.parse_search_response(
+                f"HTTP/1.1 200 OK\r\nST: {server.DEVICE_TYPE}\r\nUSN: {usn}\r\n"
+                "LOCATION: http://192.0.2.1:8000/description.xml\r\n\r\n".encode()
+            )["st"],
+            server.DEVICE_TYPE,
+        )
+        first = client.update_device_cache(cache, headers, ("192.0.2.1", 1900), 60, now=10)
+        self.assertEqual(first, (device_id, True, None))
+
+        updated_headers = {**headers, "bootid.upnp.org": "5"}
+        second = client.update_device_cache(
+            cache, updated_headers, ("192.0.2.1", 1900), 60, now=20
+        )
+        self.assertEqual(second, (device_id, False, "4"))
+        self.assertEqual(len(cache), 1)
+        self.assertEqual(cache[device_id]["boot_id"], "5")
+        self.assertIsNone(
+            client.parse_search_response(
+                f"HTTP/1.1 200 OK\r\nST: {server.DEVICE_TYPE}\r\n"
+                "USN: uuid:other::urn:other:device:1\r\n"
+                "LOCATION: http://192.0.2.1/description.xml\r\n\r\n".encode()
+            )
+        )
+
+    def test_client_ignores_non_device_notifications_and_byebye_removes_uuid(self):
+        device_id = str(uuid.uuid4())
+        usn = f"uuid:{device_id}::{server.DEVICE_TYPE}"
+        other_notification = (
+            b"NOTIFY * HTTP/1.1\r\n"
+            b"NT: urn:other:device:1\r\n"
+            b"NTS: ssdp:alive\r\n"
+            + f"USN: {usn}\r\n\r\n".encode()
+        )
+        self.assertIsNone(client.parse_notification(other_notification))
+
+        cache = {device_id: {"usn": usn}}
+        removed = client.remove_device_from_cache(cache, usn)
+        self.assertEqual(removed["usn"], usn)
+        self.assertEqual(cache, {})
 
     def test_boot_id_increments_across_starts(self):
         with tempfile.TemporaryDirectory() as directory:

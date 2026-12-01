@@ -9,7 +9,8 @@ SSDP: the first M-SEARCH. mDNS: the first PTR query for `_myservice._tcp.local.`
 the NON GET to `224.0.1.187:5683` for `/.well-known/core`.
 
 The clients use fixed discovery windows: SSDP 7 s, mDNS 5 s, and CoAP 7 s. The protocol
-timers below are part of the measured discovery time, not network latency.
+timers below are part of the measured discovery time, not network latency. SSDP multicast
+uses IPv4 TTL 2 by default; override it with `SSDP_MULTICAST_TTL`.
 
 | # | Metric | Why it matters |
 |---|--------|----------------|
@@ -27,7 +28,8 @@ Also report the time to the **first** response.
 
 - SSDP: first M-SEARCH to the last matching HTTP 200 response from both servers
   (`udp.port == 1900`). The client sends three M-SEARCH requests one second apart; the
-  server delays each response randomly within MX=2 s.
+  server delays each response randomly within MX=2 s. A unicast M-SEARCH without MX is
+  answered within a one-second window.
 - mDNS: first PTR query to the records resolving both instances (PTR, SRV, TXT, and address;
   `mdns`).
 - CoAP: multicast NON GET to the last matching NON 2.05 response from both servers. Each
@@ -97,9 +99,12 @@ Qualitative plus one timing per protocol:
 | Server leaves | Goodbye packet (TTL 0); time until `REMOVED` is printed | `ssdp:byebye` announcement; client removes the matching cache entry | Not passively detected |
 
 mDNS goodbyes can be found with the filter `mdns && dns.resp.ttl == 0`. SSDP sends its
-first alive after a random 0-5 s startup delay and renews every 720 s; byebye is sent when
-the server stops. The SSDP client listens only during its seven-second discovery run, so
-arrival/departure events outside that window are not detected by this short-lived client.
+first alive after a random 0-100 ms startup delay, then repeats the complete alive set two
+or three times with 200-500 ms gaps. Later sets renew at a random interval below half of
+`max-age`; byebye is sent when the server stops. The client counts cached devices by UUID,
+and matching `ssdp:byebye` removes the UUID. It listens only during its seven-second
+discovery run, so arrival/departure events outside that window are not detected by this
+short-lived client.
 
 ## Extraction
 

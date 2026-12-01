@@ -110,15 +110,53 @@ class Sensor(resource.ObservableResource):
         return {"rt": "temperature.sensor", "if": "sensor.single", "title": "Ambient temperature", "obs": None}
 
 
-def build_discovery_link_format(site, rt_filter=None):
+MULTI_VALUE_LINK_ATTRIBUTES = {"rt", "if", "ct"}
+
+
+def discovery_filters(uri_queries):
+    filters = []
+    for query in uri_queries:
+        key, separator, value = query.partition("=")
+        if separator:
+            filters.append((key.lower(), value))
+    return filters
+
+
+def link_matches_filter(link, key, value):
+    prefix_match = value.endswith("*")
+    expected = value[:-1] if prefix_match else value
+    if key == "href":
+        values = [link.href]
+    else:
+        values = [
+            attribute_value
+            for name, attribute_value in link.attr_pairs
+            if name.lower() == key and attribute_value is not None
+        ]
+
+    if key in MULTI_VALUE_LINK_ATTRIBUTES:
+        values = [part for attribute_value in values for part in str(attribute_value or "").split()]
+
+    if prefix_match:
+        return any(candidate.startswith(expected) for candidate in values)
+    return any(candidate == expected for candidate in values)
+
+
+def build_discovery_link_format(site, filters=None):
     links = site.get_resources_as_linkheader()
 
-    if rt_filter:
+    for key, value in filters or ():
         links.links = [
-            link for link in links.links
-            if rt_filter in (link.rt if isinstance(link.rt, (list, tuple)) else [link.rt])
+            link for link in links.links if link_matches_filter(link, key, value)
         ]
     return str(links).encode("utf-8")
+
+
+def discovery_response_payload(site, filters):
+    payload = build_discovery_link_format(site, filters)
+    if filters and not payload:
+        return None
+    return payload
 
 
 def decode_discovery_request(data):
@@ -132,12 +170,7 @@ def decode_discovery_request(data):
     if tuple(message.opt.uri_path) != (".well-known", "core"):
         return None
 
-    rt_filter = None
-    for query in message.opt.uri_query:
-        if query.startswith("rt="):
-            rt_filter = query[3:]
-            break
-    return message, rt_filter
+    return message, discovery_filters(message.opt.uri_query)
 
 
 def open_multicast_socket(local_ip):
@@ -189,10 +222,10 @@ async def main():
             print(f"[Multicast] Datagrama de descoberta inválido ignorado de {addr}")
             return
 
-        request, rt_filter = decoded
-        print(f"[Multicast] Descoberta válida recebida de {addr}, rt={rt_filter or '*'}")
-        payload = build_discovery_link_format(site, rt_filter)
-        if rt_filter and not payload:
+        request, filters = decoded
+        print(f"[Multicast] Descoberta válida recebida de {addr}, filtros={filters or '*'}")
+        payload = discovery_response_payload(site, filters)
+        if payload is None:
             return
 
         delay = random.uniform(0.0, DEFAULT_LEISURE)
