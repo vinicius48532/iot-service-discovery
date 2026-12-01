@@ -69,6 +69,11 @@ def parse_link_format(payload):
         return None
 
 
+async def receive_datagram(sock, timeout):
+    loop = asyncio.get_running_loop()
+    return await asyncio.wait_for(loop.sock_recvfrom(sock, 2048), timeout)
+
+
 async def discover_multicast(local_ip):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setblocking(False)
@@ -97,7 +102,7 @@ async def discover_multicast(local_ip):
         if remaining <= 0:
             break
         try:
-            data, addr = await asyncio.wait_for(loop.sock_recv(sock, 2048), remaining)
+            data, addr = await receive_datagram(sock, remaining)
         except asyncio.TimeoutError:
             break
         except OSError:
