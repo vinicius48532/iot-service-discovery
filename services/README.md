@@ -20,12 +20,12 @@ uv sync
 # servers
 uv run services/coap/server.py                    # optional: [host] [port]
 uv run services/mdns/publisher.py <ip> <name>
-uv run services/ssdp/server.py    <ip> <name>
+uv run services/ssdp/server.py
 
 # clients
 uv run services/coap/client.py <server-ip>        # CoAP does not discover: it needs the address
 uv run services/mdns/browser.py <ip> [seconds]    # default 5 s
-uv run services/ssdp/client.py <ip>
+uv run services/ssdp/client.py
 ```
 
 On the Alpine nodes you normally do not call these directly: use the scripts in
@@ -42,14 +42,17 @@ On the Alpine nodes you normally do not call these directly: use the scripts in
 - **mDNS publisher**: announces the service `<name>._myservice._tcp.local.` on the LAN. On
   Ctrl+C or SIGTERM it announces that the service is gone ("goodbye").
 - **mDNS browser**: listens for announcements and prints `FOUND` / `REMOVED` lines.
-- **SSDP server**: answers searches (M-SEARCH) with a `LOCATION`, a URL where a small XML
-  description of the device is served.
-- **SSDP client**: sends a search, lists the devices that answer and downloads each XML.
+- **SSDP server**: uses `ssdpy` for its IPv4 SSDP socket and `ssdp:alive` announcements,
+  answers valid M-SEARCH requests with HTTP 200 responses, and serves the UPnP device
+  description at `/description.xml`. It sends `ssdp:byebye` when stopped.
+- **SSDP client**: uses `ssdpy` to construct M-SEARCH packets, accepts matching device
+  responses, listens for alive/byebye announcements, and parses the device descriptions.
 
 ## Good to know
 
-- SSDP (ssdpy) answers only when asked: it sends no "I am here" or "I am leaving" messages,
-  and it ignores the MX delay. mDNS announces itself and says goodbye.
+- SSDP uses MX-limited random response delays; announcements are sent at startup and
+  renewed every 40% of `max-age` (currently 720 seconds). The client listens for alive and
+  byebye notifications during its fixed seven-second discovery window.
 - The CoAP client does not find servers by itself; it must be given their IP.
 - The service port numbers are fixed in the code: CoAP 5683 (UDP), mDNS service 8080
   (advertised only, nothing listens there), SSDP description 8000 (HTTP).

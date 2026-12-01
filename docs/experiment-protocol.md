@@ -13,9 +13,9 @@ Latency and jitter are applied with the GNS3 link **Packet filters** (Delay).
 | `very_unstable` | very unstable       | 100 ms  | 50 ms  |
 
 The scenarios contain no packet loss. Loss is what exercises each protocol's recovery
-mechanisms (CoAP retransmission, repeated mDNS queries, the single M-SEARCH of ssdpy), so
-consider adding optional scenarios such as `loss5` and `loss10` (GNS3 also has a packet loss
-filter).
+mechanisms (CoAP retransmission, repeated mDNS queries, and the repeated SSDP M-SEARCH
+requests), so consider adding optional scenarios such as `loss5` and `loss10` (GNS3 also
+has a packet loss filter).
 
 Use the scenario ID in capture names and in the run log.
 
@@ -55,8 +55,8 @@ protocol's traffic and CPU use do not pollute another one's capture.
    seconds (mDNS probes and announces when registering). To measure registration, start the
    capture *before* this step.
 6. On the consumer: `PROTO=<proto> sh deploy/alpine/consumer.sh <consumer-ip> [server-ips]`.
-7. To measure service departure: `sh deploy/alpine/stop-server.sh` and watch for the mDNS
-   goodbye (ssdpy has no `ssdp:byebye`).
+7. To measure service departure: `sh deploy/alpine/stop-server.sh` and watch for mDNS
+   goodbye and SSDP `ssdp:byebye` announcements.
 8. Stop the capture. Save it as `experiments/captures/<protocol>_<scenario>_<nn>.pcapng`
    (for example `ssdp_unstable_01.pcapng`). Large captures go to
    `experiments/captures/large/`, which is git-ignored (attach them to a release).

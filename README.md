@@ -32,10 +32,10 @@ extracted from packet captures.
 ```bash
 uv sync
 
-# terminal 1: a server (use your computer's LAN IP, not 127.0.0.1)
-uv run services/ssdp/server.py 192.168.1.20 server1
+# terminal 1: SSDP server (detects its own LAN IPv4 address)
+uv run services/ssdp/server.py
 # terminal 2: a client
-uv run services/ssdp/client.py 192.168.1.20
+uv run services/ssdp/client.py
 ```
 
 The same pattern works for `services/mdns/` and `services/coap/`. Each script is short and

@@ -10,13 +10,11 @@ while mDNS works, and the result reflects the switch, not the protocol. Keep sno
 (or identical) in all runs. The GNS3 built-in Ethernet switch does not snoop; other switch
 images may.
 
-## CoAP IPv4 fallback
+## CoAP IPv4 transports
 
-Without IPv6 in the kernel, the deployment scripts fall back to aiocoap's
-`simplesocketserver` / `simple6` transports, which (as far as I know) do not join CoAP
-multicast groups. For a fair discovery comparison, the CoAP nodes need IPv6 and the
-`ff02::fd` group. The CoAP client in this repo is unicast only: it does not perform
-discovery.
+CoAP discovery uses IPv4 multicast at `224.0.1.187:5683`; the server also listens for
+unicast requests on its detected IPv4 address. The client uses aiocoap's `simple6`
+transport for unicast access (the discovery datagram itself uses an IPv4 socket).
 
 ## mDNS name conflicts
 
@@ -24,13 +22,13 @@ Duplicate instance names or host names make zeroconf refuse the registration
 (`NonUniqueNameException`). Cloned VMs often share a hostname; the scripts
 use the node name given to `run-server.sh` as instance name and host name, so it must be unique per server.
 
-## ssdpy is pull-only and ignores MX
+## SSDP discovery timing
 
-ssdpy answers M-SEARCH but sends no `ssdp:alive` and no `ssdp:byebye`, whereas mDNS
-announces and sends goodbyes: arrival and departure results are not symmetric between the
-two. ssdpy also answers immediately and ignores MX, so the random response delay that a
-spec-compliant SSDP device adds is absent here and SSDP times look better than with a fully
-compliant responder.
+The SSDP scripts use `ssdpy` for IPv4 sockets and packet construction, with project-level
+handling for UPnP M-SEARCH responses and alive/byebye announcements. Responses are delayed
+randomly within MX (capped at five seconds), and alive announcements are renewed every 40%
+of `max-age` (720 seconds with the current setting). The client listens for seven seconds;
+this is longer than its MX window but is not a full cache lifetime.
 
 ## Protocol timers
 
@@ -56,4 +54,4 @@ report median and 95th percentile, or state the limitation.
 - The services were validated on a single host without IPv6 (including a simulated second
   server). They have not been run on real Alpine nodes or through GNS3 switches.
 - The CoAP IPv6 path (`udp6`, the default when the kernel has IPv6) was not exercised.
-- No CoAP multicast discovery; no DTLS or OSCORE; the services are simple mocks.
+- No DTLS or OSCORE; the services are simple mocks.

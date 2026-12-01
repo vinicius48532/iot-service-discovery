@@ -76,10 +76,10 @@ estimated roughly in a single run; repeated runs are needed.
 
 Qualitative plus one timing per protocol:
 
-| Event | mDNS | SSDP (ssdpy) | CoAP |
+| Event | mDNS | SSDP (ssdpy + project handling) | CoAP |
 |-------|------|--------------|------|
-| Server arrives while the consumer is listening | Announcements (push); time until `browser.py` prints `FOUND` | No `ssdp:alive`: only seen on the next M-SEARCH (pull) | Not applicable (unicast) |
-| Server leaves | Goodbye packet (TTL 0); time until `REMOVED` is printed | No `ssdp:byebye`: stale until `max-age` (1800 s) | Not applicable |
+| Server arrives while the consumer is listening | Announcements (push); time until `browser.py` prints `FOUND` | `ssdp:alive` announcement; time until the SSDP client records it | Not applicable (unicast) |
+| Server leaves | Goodbye packet (TTL 0); time until `REMOVED` is printed | `ssdp:byebye` announcement; time until the SSDP client removes the cache entry | Not applicable |
 
 mDNS goodbyes can be found with the filter `mdns && dns.resp.ttl == 0`.
 
