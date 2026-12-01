@@ -6,13 +6,17 @@ do script. O IP local é detectado via ioctl da interface eth0 (útil em QEMU/GN
 Use Ctrl+C para parar antes do tempo limite.
 """
 
-import fcntl
 import signal
 import socket
 import struct
 from threading import Event
 
-from zeroconf import ServiceBrowser, ServiceListener, Zeroconf
+from zeroconf import IPVersion, ServiceBrowser, ServiceListener, Zeroconf
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 # =============================================================================
 # Configurações fixas (sem argumentos de linha de comando)
@@ -21,13 +25,15 @@ SERVICE_TYPE = "_myservice._tcp.local."
 LISTEN_SECONDS = 15  # tempo de escuta em segundos
 
 
-def get_interface_ip(ifname="eth0"):
+def get_interface_ip(ifname):
     """Lê o IP de uma interface via ioctl (sem depender de DNS/internet)."""
+    if fcntl is None:
+        return None
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         return socket.inet_ntoa(
             fcntl.ioctl(
-                s.fileno(),
+                probe.fileno(),
                 0x8915,  # SIOCGIFADDR
                 struct.pack("256s", ifname.encode("utf-8")[:15]),
             )[20:24]
@@ -36,41 +42,62 @@ def get_interface_ip(ifname="eth0"):
         return None
     finally:
         try:
-            s.close()
-        except Exception:
+            probe.close()
+        except (NameError, OSError):
             pass
 
 
+def get_local_ip():
+    for ifname in ("eth0", "ens33", "ens38", "enp0s3", "enp0s8", "enp1s0", "wlan0"):
+        ip = get_interface_ip(ifname)
+        if ip and ip not in ("127.0.0.1", "0.0.0.0"):
+            return ip
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            ip = probe.getsockname()[0]
+        if ip not in ("127.0.0.1", "0.0.0.0"):
+            return ip
+    except OSError:
+        pass
+    raise RuntimeError("Nenhum endereço IPv4 válido encontrado")
+
+
 class Listener(ServiceListener):
-    def add_service(self, zc, service_type, name):  # um serviço apareceu
-        info = zc.get_service_info(service_type, name)  # pede os detalhes
+    def _print_service(self, zc, service_type, name, event):
+        info = zc.get_service_info(service_type, name)
         if info is not None:
             addresses = info.parsed_addresses()
             addr_str = ", ".join(addresses) if addresses else "?"
-            print(f"FOUND   {name}  {addr_str}:{info.port}  {info.properties}")
+            print(f"{event:<7} {name}  {addr_str}:{info.port}  {info.properties}")
         else:
-            print(f"FOUND   {name}  (no details)")
+            print(f"{event:<7} {name}  (service details not available)")
 
-    def remove_service(self, zc, service_type, name):  # um serviço se despediu
+    def add_service(self, zc, service_type, name):
+        self._print_service(zc, service_type, name, "FOUND")
+
+    def remove_service(self, _zc, _service_type, name):
+        del _zc, _service_type
         print(f"REMOVED {name}")
 
-    def update_service(self, zc, service_type, name):  # obrigatório, não usado aqui
-        pass
+    def update_service(self, zc, service_type, name):
+        self._print_service(zc, service_type, name, "UPDATED")
 
 
 def main():
-    ip = get_interface_ip("eth0") or "127.0.0.1"
+    ip = get_local_ip()
     print(f"mDNS browser listening on interface IP: {ip}")
     print(f"Browsing for {SERVICE_TYPE} for {LISTEN_SECONDS} seconds...")
     print("Press Ctrl+C to stop early.\n")
 
-    zc = Zeroconf()
+    zc = Zeroconf(interfaces=[ip], ip_version=IPVersion.V4Only)
     listener = Listener()
-    ServiceBrowser(zc, SERVICE_TYPE, listener)
+    browser = ServiceBrowser(zc, SERVICE_TYPE, listener)
 
     stop_event = Event()
 
-    def handle_signal(signum, frame):
+    def handle_signal(_signum, _frame):
+        del _signum, _frame
         stop_event.set()
 
     signal.signal(signal.SIGINT, handle_signal)
@@ -80,7 +107,10 @@ def main():
         stop_event.wait(LISTEN_SECONDS)
     finally:
         print("\nClosing mDNS browser...")
-        zc.close()
+        try:
+            browser.cancel()
+        finally:
+            zc.close()
         print("Done.")
 
 

@@ -53,6 +53,8 @@ On the Alpine nodes you normally do not call these directly: use the scripts in
 - SSDP uses MX-limited random response delays; announcements are sent at startup and
   renewed every 40% of `max-age` (currently 720 seconds). The client listens for alive and
   byebye notifications during its fixed seven-second discovery window.
+- mDNS advertises TCP port 8080 for discovery testing; no application is listening on that
+  port.
 - The CoAP client does not find servers by itself; it must be given their IP.
 - The service port numbers are fixed in the code: CoAP 5683 (UDP), mDNS service 8080
   (advertised only, nothing listens there), SSDP description 8000 (HTTP).

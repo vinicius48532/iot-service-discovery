@@ -19,8 +19,8 @@ transport for unicast access (the discovery datagram itself uses an IPv4 socket)
 ## mDNS name conflicts
 
 Duplicate instance names or host names make zeroconf refuse the registration
-(`NonUniqueNameException`). Cloned VMs often share a hostname; the scripts
-use the node name given to `run-server.sh` as instance name and host name, so it must be unique per server.
+(`NonUniqueNameException`). The publisher derives its instance name from the interface MAC
+(and falls back to the IPv4 address), so cloned VMs must have unique MAC addresses.
 
 ## SSDP discovery timing
 
