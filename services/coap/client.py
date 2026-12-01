@@ -1,186 +1,169 @@
-"""Minimal CoAP client (aiocoap) — descoberta automática por multicast.
-
-Ambiente: QEMU + GNS3. Sem dependência de internet.
-Não recebe argumentos de linha de comando.
-
-Estratégia de descoberta:
-  1. Multicast CoAP para 224.0.1.187:5684 (porta dedicada de descoberta)
-     Somente multicast, sem varredura unicast.
-  2. Após descoberta, acessa recursos via unicast na porta 5683.
-"""
+"""CoAP multicast client for automatic server discovery."""
 
 import asyncio
-import fcntl
+import os
+import random
 import socket
 import struct
 
 from aiocoap import Code, Context, Message
+from aiocoap.numbers.types import NON
+from aiocoap.util.linkformat import parse
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 COAP_PORT = 5683
-MCAST_GROUP = "224.0.1.187"   # All CoAP Nodes (RFC 7390)
-MCAST_DISCOVERY_PORT = 5684   # Porta dedicada de descoberta
+MCAST_GROUP = "224.0.1.187"
+DISCOVERY_WINDOW = 7.0
 
 
-def get_interface_ip(ifname="eth0"):
-    """Lê o IP de uma interface via ioctl."""
+def get_interface_ip(ifname):
+    if fcntl is None:
+        return None
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        return socket.inet_ntoa(
-            fcntl.ioctl(
-                s.fileno(),
-                0x8915,  # SIOCGIFADDR
-                struct.pack("256s", ifname.encode("utf-8")[:15]),
-            )[20:24]
-        )
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        address = fcntl.ioctl(
+            probe.fileno(),
+            0x8915,
+            struct.pack("256s", ifname.encode("utf-8")[:15]),
+        )[20:24]
+        ip = socket.inet_ntoa(address)
+        if ip not in ("127.0.0.1", "0.0.0.0"):
+            return ip
     except OSError:
         return None
     finally:
         try:
-            s.close()
-        except Exception:
+            probe.close()
+        except (NameError, OSError):
             pass
+    return None
 
 
 def get_local_ip():
-    """Tenta múltiplos nomes de interface para descobrir o IP local."""
     for ifname in ("eth0", "ens33", "ens38", "enp0s3", "enp0s8", "enp1s0", "wlan0"):
         ip = get_interface_ip(ifname)
-        if ip and ip not in ("127.0.0.1", "0.0.0.0"):
+        if ip:
             return ip
+
     try:
-        _, _, addr_list = socket.gethostbyname_ex(socket.gethostname())
-        for ip in addr_list:
-            if ip not in ("127.0.0.1", "0.0.0.0"):
-                return ip
-    except Exception:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("192.0.2.1", 9))
+        ip = probe.getsockname()[0]
+        probe.close()
+        if ip not in ("127.0.0.1", "0.0.0.0"):
+            return ip
+    except OSError:
         pass
-    return "127.0.0.1"
+
+    raise RuntimeError("Nenhum endereço IPv4 válido encontrado")
 
 
-def parse_link_header(text: str):
-    resources = []
-    parts = text.split(",")
-    for part in parts:
-        part = part.strip()
-        if not part:
-            continue
-        if ";" in part:
-            uri_part, attrs_part = part.split(";", 1)
-        else:
-            uri_part = part
-            attrs_part = ""
-        uri = uri_part.strip().strip("<").strip(">")
-        entry = {"uri": uri}
-        for attr in attrs_part.split(";"):
-            attr = attr.strip()
-            if not attr:
-                continue
-            if "=" in attr:
-                key, val = attr.split("=", 1)
-                entry[key.strip()] = val.strip().strip('"')
-            else:
-                entry[attr] = True
-        resources.append(entry)
-    return resources
-
-
-def build_get_wellknown_coap():
-    msg_id = 0x1234
-    header = bytes([0x40, 0x01, (msg_id >> 8) & 0xFF, msg_id & 0xFF])
-    opt1 = bytes([0xBA]) + b"well-known"
-    opt2 = bytes([0x04]) + b"core"
-    return header + opt1 + opt2
+def parse_link_format(payload):
+    try:
+        return parse(payload)
+    except Exception:
+        return None
 
 
 async def discover_multicast(local_ip):
-    found = []
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.setblocking(False)
     sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
     sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-    sock.bind(("0.0.0.0", MCAST_DISCOVERY_PORT))
-    sock.settimeout(2.0)
+    sock.bind((local_ip, 0))
 
-    payload = build_get_wellknown_coap()
-    print(f"[Multicast] Enviando GET /.well-known/core para {MCAST_GROUP}:{MCAST_DISCOVERY_PORT}")
-    sock.sendto(payload, (MCAST_GROUP, MCAST_DISCOVERY_PORT))
+    token = os.urandom(4)
+    request = Message(
+        mtype=NON,
+        mid=random.randrange(1, 0x10000),
+        code=Code.GET,
+        token=token,
+        uri=f"coap://{MCAST_GROUP}:{COAP_PORT}/.well-known/core",
+    )
 
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + 5.0
+    await loop.sock_sendto(sock, request.encode(), (MCAST_GROUP, COAP_PORT))
+    print(f"[Multicast] Enviando NON GET /.well-known/core para {MCAST_GROUP}:{COAP_PORT}")
 
-    while loop.time() < deadline:
+    found = {}
+    deadline = loop.time() + DISCOVERY_WINDOW
+
+    while True:
         remaining = deadline - loop.time()
         if remaining <= 0:
             break
         try:
-            sock.settimeout(remaining)
-            data, addr = sock.recvfrom(2048)
-        except socket.timeout:
+            data, addr = await asyncio.wait_for(loop.sock_recv(sock, 2048), remaining)
+        except asyncio.TimeoutError:
             break
-        except Exception:
+        except OSError:
             break
 
-        ip_resp = addr[0]
-        if ip_resp in [f["ip"] for f in found]:
+        try:
+            response = Message.decode(data)
+        except Exception:
             continue
 
-        payload_text = ""
-        if 0xFF in data:
-            idx = data.index(0xFF)
-            payload_text = data[idx + 1:].decode(errors="replace")
+        if response.mtype != NON:
+            continue
+        if response.token != token:
+            continue
+        if response.code != Code.CONTENT:
+            continue
+        try:
+            if response.opt.content_format != 40:
+                continue
+        except AttributeError:
+            continue
 
-        print(f"  [+] Servidor descoberto via multicast em {ip_resp}")
-        if payload_text:
-            print(f"      Payload: {payload_text[:120]}")
-            resources = parse_link_header(payload_text)
-            for r in resources:
-                print(f"          {r.get('uri')} rt={r.get('rt','?')} if={r.get('if','?')}")
-        else:
-            print(f"      (sem payload link-format)")
+        link_format = parse_link_format(response.payload)
+        if link_format is None:
+            continue
 
-        found.append({"ip": ip_resp, "resources": parse_link_header(payload_text)})
+        key = (addr[0], addr[1])
+        found[key] = link_format
 
     sock.close()
-    print("[Multicast] Socket multicast fechado.")
-    return found
+    return [{"ip": ip, "port": port, "resources": link_format}
+            for (ip, port), link_format in found.items()]
 
 
-async def access_resource(ctx, ip, path):
-    uri = f"coap://{ip}:{COAP_PORT}{path}"
+async def access_resource(ctx, ip, port, path):
+    uri = f"coap://{ip}:{port}{path}"
     req = Message(code=Code.GET, uri=uri)
     try:
-        resp = await asyncio.wait_for(ctx.request(req).response, timeout=5)
-        print(f"GET {path} de {ip} -> {resp.code}: {resp.payload.decode()}")
-    except Exception as e:
-        print(f"Erro ao acessar {path} em {ip}: {e}")
+        response = await asyncio.wait_for(ctx.request(req).response, timeout=5)
+        print(f"GET {path} de {ip}:{port} -> {response.code}: {response.payload.decode(errors='replace')}")
+    except Exception as error:
+        print(f"Erro ao acessar {path} em {ip}:{port}: {error}")
 
 
-async def observe_sensor(ctx, ip):
-    uri = f"coap://{ip}:{COAP_PORT}/sensor"
-    req = Message(code=Code.GET, uri=uri, observe=0)
+async def observe_sensor(ctx, ip, port):
+    uri = f"coap://{ip}:{port}/sensor"
+    request = Message(code=Code.GET, uri=uri, observe=0)
     try:
-        pending = ctx.request(req)
+        pending = ctx.request(request)
         first = await asyncio.wait_for(pending.response, timeout=5)
-        print(f"OBSERVE /sensor de {ip} -> {first.code}: {first.payload.decode()}")
+        print(f"OBSERVE /sensor de {ip}:{port} -> {first.code}: {first.payload.decode(errors='replace')}")
         count = 0
         async for update in pending.observation:
-            print(f"OBSERVE /sensor de {ip} -> {update.code}: {update.payload.decode()}")
+            print(f"OBSERVE /sensor de {ip}:{port} -> {update.code}: {update.payload.decode(errors='replace')}")
             count += 1
             if count >= 4:
                 pending.observation.cancel()
                 break
-    except Exception as e:
-        print(f"Erro no observe de /sensor em {ip}: {e}")
+    except Exception as error:
+        print(f"Erro no observe de /sensor em {ip}:{port}: {error}")
 
 
 async def main():
-    ctx = await Context.create_client_context()
-
     local_ip = get_local_ip()
+    ctx = await Context.create_client_context(transports=["simple6"])
     print(f"IP local detectado: {local_ip}")
-    print()
-
-    print("=== DESCOBERTA SOMENTE VIA MULTICAST CoAP ===")
     found = await discover_multicast(local_ip)
 
     if not found:
@@ -189,17 +172,21 @@ async def main():
         return
 
     print(f"\n{len(found)} servidor(es) descoberto(s):")
-    for f in found:
-        print(f"  - {f['ip']}")
+    for server in found:
+        print(f"  - {server['ip']}:{server['port']}")
+        for link in server["resources"].links:
+            print(f"      {link}")
 
-    target = found[0]["ip"]
-    print(f"\nUsando primeiro servidor descoberto: {target}\n")
+    target = found[0]
+    ip = target["ip"]
+    port = target["port"]
+    print(f"\nUsando primeiro servidor descoberto: {ip}:{port}\n")
 
-    await access_resource(ctx, target, "/.well-known/core")
-    await access_resource(ctx, target, "/time")
-    await observe_sensor(ctx, target)
-
+    await access_resource(ctx, ip, port, "/.well-known/core")
+    await access_resource(ctx, ip, port, "/time")
+    await observe_sensor(ctx, ip, port)
     await ctx.shutdown()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

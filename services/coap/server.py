@@ -1,69 +1,73 @@
-"""Minimal CoAP server (aiocoap) — descoberta automática de serviços.
+"""CoAP server with multicast discovery.
 
-Ambiente: QEMU + GNS3. Sem dependência de internet.
-Não recebe argumentos de linha de comando.
-
-Recursos:
-  /.well-known/core  -> listagem de serviços (descoberta CoAP RFC 6690)
-  /time              -> hora atual em UTC
-  /sensor            -> temperatura simulada; suporta CoAP Observe
-
-Descoberta multicast: socket UDP separado em 224.0.1.187:5684 (thread isolada)
-responde a requisições de descoberta com o link format dos recursos.
+This script has no command-line arguments. It detects one IPv4 interface
+automatically and serves the normal CoAP resources on port 5683.
 """
 
 import asyncio
-import fcntl
+import os
 import random
 import signal
 import socket
 import struct
-import threading
 from datetime import datetime, timezone
 
 import aiocoap
 import aiocoap.resource as resource
 from aiocoap import Code, Message
+from aiocoap.numbers import ContentFormat
+from aiocoap.numbers.types import NON
 
-HOST = "0.0.0.0"
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
 PORT = 5683
-MCAST_GROUP = "224.0.1.187"   # All CoAP Nodes (RFC 7390)
-MCAST_DISCOVERY_PORT = 5684   # Porta dedicada para descoberta multicast
+MCAST_GROUP = "224.0.1.187"
+DEFAULT_LEISURE = 5.0
 
 
-def get_interface_ip(ifname="eth0"):
+def get_interface_ip(ifname):
+    if fcntl is None:
+        return None
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        return socket.inet_ntoa(
-            fcntl.ioctl(
-                s.fileno(),
-                0x8915,
-                struct.pack("256s", ifname.encode("utf-8")[:15]),
-            )[20:24]
-        )
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        address = fcntl.ioctl(
+            probe.fileno(),
+            0x8915,
+            struct.pack("256s", ifname.encode("utf-8")[:15]),
+        )[20:24]
+        ip = socket.inet_ntoa(address)
+        if ip not in ("127.0.0.1", "0.0.0.0"):
+            return ip
     except OSError:
         return None
     finally:
         try:
-            s.close()
-        except Exception:
+            probe.close()
+        except (NameError, OSError):
             pass
+    return None
 
 
 def get_local_ip():
-    """Tenta múltiplos nomes de interface para descobrir o IP local."""
     for ifname in ("eth0", "ens33", "ens38", "enp0s3", "enp0s8", "enp1s0", "wlan0"):
         ip = get_interface_ip(ifname)
-        if ip and ip not in ("127.0.0.1", "0.0.0.0"):
+        if ip:
             return ip
+
     try:
-        _, _, addr_list = socket.gethostbyname_ex(socket.gethostname())
-        for ip in addr_list:
-            if ip not in ("127.0.0.1", "0.0.0.0"):
-                return ip
-    except Exception:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("192.0.2.1", 9))
+        ip = probe.getsockname()[0]
+        probe.close()
+        if ip not in ("127.0.0.1", "0.0.0.0"):
+            return ip
+    except OSError:
         pass
-    return "0.0.0.0"
+
+    raise RuntimeError("Nenhum endereço IPv4 válido encontrado")
 
 
 class Time(resource.Resource):
@@ -103,97 +107,118 @@ class Sensor(resource.ObservableResource):
             self._task = None
 
     def get_link_description(self, request=None):
-        return {"rt": "temperature.sensor", "if": "sensor.single", "title": "Ambient temperature"}
+        return {"rt": "temperature.sensor", "if": "sensor.single", "title": "Ambient temperature", "obs": None}
 
 
-def build_link_format():
-    links = [
-        "</.well-known/core>",
-        '</time>;rt="time.core";if="core.time";title="Local time"',
-        '</sensor>;rt="temperature.sensor";if="sensor.single";title="Ambient temperature"',
-    ]
-    return ", ".join(links).encode()
+def build_discovery_link_format(site, rt_filter=None):
+    links = site.get_resources_as_linkheader()
+
+    if rt_filter:
+        links.links = [
+            link for link in links.links
+            if rt_filter in (link.rt if isinstance(link.rt, (list, tuple)) else [link.rt])
+        ]
+    return str(links).encode("utf-8")
 
 
-def multicast_discovery_thread(local_ip, stop_event):
-    """Thread separada para descoberta multicast (sem asyncio)."""
+def decode_discovery_request(data):
+    try:
+        message = Message.decode(data)
+    except Exception:
+        return None
+
+    if message.mtype != NON or message.code != Code.GET:
+        return None
+    if tuple(message.opt.uri_path) != (".well-known", "core"):
+        return None
+
+    rt_filter = None
+    for query in message.opt.uri_query:
+        if query.startswith("rt="):
+            rt_filter = query[3:]
+            break
+    return message, rt_filter
+
+
+def open_multicast_socket(local_ip):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setblocking(False)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
     except (AttributeError, OSError):
         pass
-
-    sock.bind(("0.0.0.0", MCAST_DISCOVERY_PORT))
-
-    group = socket.inet_aton(MCAST_GROUP)
-    iface = socket.inet_aton(local_ip)
-    membership = group + iface
-    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
     sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-    sock.settimeout(1.0)
-
-    print(f"[Multicast] Servidor entrou no grupo {MCAST_GROUP}:{MCAST_DISCOVERY_PORT} na interface {local_ip}")
-
-    while not stop_event.is_set():
-        try:
-            data, addr = sock.recvfrom(2048)
-        except socket.timeout:
-            continue
-        except OSError:
-            break
-
-        if len(data) < 4:
-            continue
-        if data[0] == 0x40 and data[1] == 0x01:
-            payload_str = data.decode(errors="ignore")
-            if "well-known" in payload_str and "core" in payload_str:
-                print(f"[Multicast] Descoberta recebida de {addr}")
-                response = build_link_format()
-                msg_id = 0x5678
-                header = bytes([0x50, 0x45, (msg_id >> 8) & 0xFF, msg_id & 0xFF])
-                opt_cf = bytes([0x60]) + b"\x00"
-                payload_marker = bytes([0xFF])
-                full_response = header + opt_cf + payload_marker + response
-                try:
-                    sock.sendto(full_response, addr)
-                    print(f"[Multicast] Resposta enviada para {addr}")
-                except Exception as e:
-                    print(f"[Multicast] Erro ao enviar resposta: {e}")
-
-    sock.close()
+    sock.bind((MCAST_GROUP, PORT))
+    sock.setsockopt(
+        socket.IPPROTO_IP,
+        socket.IP_ADD_MEMBERSHIP,
+        socket.inet_aton(MCAST_GROUP) + socket.inet_aton(local_ip),
+    )
+    return sock
 
 
 async def main():
+    local_ip = get_local_ip()
     site = resource.Site()
     site.add_resource([".well-known", "core"], resource.WKCResource(site.get_resources_as_linkheader))
     site.add_resource(["time"], Time())
-
     sensor = Sensor()
     site.add_resource(["sensor"], sensor)
 
-    local_ip = get_local_ip()
-
-    await aiocoap.Context.create_server_context(site, bind=(HOST, PORT))
-    print(f"CoAP server listening on {HOST}:{PORT}")
-    print(f"Local IP: {local_ip}")
-    print("Resources: /.well-known/core, /time, /sensor")
-
-    stop_event = threading.Event()
-    mcast_thread = threading.Thread(
-        target=multicast_discovery_thread,
-        args=(local_ip, stop_event),
-        daemon=True
+    await aiocoap.Context.create_server_context(
+        site,
+        bind=(local_ip, PORT),
+        transports=["simplesocketserver"],
     )
-    mcast_thread.start()
+    mcast_sock = open_multicast_socket(local_ip)
+    loop = asyncio.get_running_loop()
+    stop_event = asyncio.Event()
+
+    def handle_datagram():
+        try:
+            data, addr = mcast_sock.recvfrom(2048)
+        except BlockingIOError:
+            return
+        except OSError:
+            return
+
+        decoded = decode_discovery_request(data)
+        if decoded is None:
+            return
+
+        request, rt_filter = decoded
+        payload = build_discovery_link_format(site, rt_filter)
+        if rt_filter and not payload:
+            return
+
+        delay = random.uniform(0.0, DEFAULT_LEISURE)
+
+        def send_response():
+            response = Message(
+                mtype=NON,
+                mid=random.randrange(1, 0x10000),
+                code=Code.CONTENT,
+                token=request.token,
+                payload=payload,
+                content_format=ContentFormat.LINKFORMAT,
+            )
+            try:
+                mcast_sock.sendto(response.encode(), addr)
+            except OSError:
+                pass
+
+        loop.call_later(delay, send_response)
+
+    loop.add_reader(mcast_sock.fileno(), handle_datagram)
 
     sensor.start()
-
-    loop = asyncio.get_running_loop()
-    stop_asyncio = asyncio.Event()
+    print(f"CoAP server listening on {local_ip}:{PORT}")
+    print(f"Multicast discovery listening on {MCAST_GROUP}:{PORT}")
+    print("Resources: /.well-known/core, /time, /sensor")
 
     def handle_signal():
-        stop_asyncio.set()
         stop_event.set()
 
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -202,7 +227,9 @@ async def main():
         except Exception:
             pass
 
-    await stop_asyncio.wait()
+    await stop_event.wait()
+    loop.remove_reader(mcast_sock.fileno())
+    mcast_sock.close()
     sensor.stop()
     print("\nServer stopped.")
 
