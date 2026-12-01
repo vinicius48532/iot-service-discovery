@@ -6,6 +6,7 @@ import random
 import socket
 import struct
 
+import aiocoap
 from aiocoap import Code, Context, Message
 from aiocoap.numbers.types import NON
 from aiocoap.util.linkformat import parse
@@ -64,7 +65,7 @@ def get_local_ip():
 
 def parse_link_format(payload):
     try:
-        return parse(payload)
+        return parse(payload.decode("utf-8"))
     except Exception:
         return None
 
@@ -77,17 +78,24 @@ async def receive_datagram(sock, timeout):
 async def discover_multicast(local_ip):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setblocking(False)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
     sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
     sock.bind((local_ip, 0))
+    sock.setsockopt(
+        socket.IPPROTO_IP,
+        socket.IP_ADD_MEMBERSHIP,
+        socket.inet_aton(MCAST_GROUP) + socket.inet_aton(local_ip),
+    )
 
     token = os.urandom(4)
     request = Message(
-        mtype=NON,
-        mid=random.randrange(1, 0x10000),
         code=Code.GET,
-        token=token,
         uri=f"coap://{MCAST_GROUP}:{COAP_PORT}/.well-known/core",
+        transport_tuning=aiocoap.Unreliable,
+        _mid=random.randrange(1, 0x10000),
+        _mtype=NON,
+        _token=token,
     )
 
     loop = asyncio.get_running_loop()
@@ -110,23 +118,30 @@ async def discover_multicast(local_ip):
 
         try:
             response = Message.decode(data)
-        except Exception:
+        except Exception as error:
+            print(f"[Multicast] Datagrama malformado ignorado de {addr}: {error}")
             continue
 
         if response.mtype != NON:
+            print(f"[Multicast] Resposta rejeitada de {addr}: tipo não-NON ({response.mtype})")
             continue
         if response.token != token:
+            print(f"[Multicast] Resposta rejeitada de {addr}: token diferente")
             continue
         if response.code != Code.CONTENT:
+            print(f"[Multicast] Resposta rejeitada de {addr}: código {response.code}")
             continue
         try:
             if response.opt.content_format != 40:
+                print(f"[Multicast] Resposta rejeitada de {addr}: Content-Format {response.opt.content_format}")
                 continue
         except AttributeError:
+            print(f"[Multicast] Resposta rejeitada de {addr}: sem Content-Format")
             continue
 
         link_format = parse_link_format(response.payload)
         if link_format is None:
+            print(f"[Multicast] Resposta rejeitada de {addr}: link-format inválido")
             continue
 
         key = (addr[0], addr[1])

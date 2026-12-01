@@ -186,9 +186,11 @@ async def main():
 
         decoded = decode_discovery_request(data)
         if decoded is None:
+            print(f"[Multicast] Datagrama de descoberta inválido ignorado de {addr}")
             return
 
         request, rt_filter = decoded
+        print(f"[Multicast] Descoberta válida recebida de {addr}, rt={rt_filter or '*'}")
         payload = build_discovery_link_format(site, rt_filter)
         if rt_filter and not payload:
             return
@@ -197,12 +199,13 @@ async def main():
 
         def send_response():
             response = Message(
-                mtype=NON,
-                mid=random.randrange(1, 0x10000),
                 code=Code.CONTENT,
-                token=request.token,
                 payload=payload,
                 content_format=ContentFormat.LINKFORMAT,
+                transport_tuning=aiocoap.Unreliable,
+                _mid=random.randrange(1, 0x10000),
+                _mtype=NON,
+                _token=request.token,
             )
             try:
                 mcast_sock.sendto(response.encode(), addr)

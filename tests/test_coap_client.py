@@ -6,7 +6,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.coap.client import receive_datagram
+import aiocoap
+from aiocoap import Code, Message
+from aiocoap.numbers.types import NON
+
+from services.coap.client import parse_link_format, receive_datagram
+from services.coap.server import build_discovery_link_format
+from aiocoap import resource
 
 
 class CoapClientSocketTests(unittest.IsolatedAsyncioTestCase):
@@ -37,6 +43,29 @@ class CoapClientSocketTests(unittest.IsolatedAsyncioTestCase):
                 await receive_datagram(receiver, 0.01)
         finally:
             receiver.close()
+
+
+class CoapResponseParsingTests(unittest.TestCase):
+    def test_non_content_response_decodes_with_same_token(self):
+        token = b"test"
+        site = resource.Site()
+        site.add_resource([".well-known", "core"], resource.WKCResource(site.get_resources_as_linkheader))
+        payload = build_discovery_link_format(site)
+        response = Message(
+            code=Code.CONTENT,
+            payload=payload,
+            content_format=40,
+            transport_tuning=aiocoap.Unreliable,
+            _mid=0x5678,
+            _mtype=NON,
+            _token=token,
+        )
+        decoded = Message.decode(response.encode())
+        self.assertEqual(decoded.mtype, NON)
+        self.assertEqual(decoded.code, Code.CONTENT)
+        self.assertEqual(decoded.token, token)
+        self.assertEqual(decoded.opt.content_format, 40)
+        self.assertIsNotNone(parse_link_format(decoded.payload))
 
 
 if __name__ == "__main__":

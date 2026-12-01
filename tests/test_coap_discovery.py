@@ -4,6 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import aiocoap
 from aiocoap import Code, Message
 from aiocoap.numbers.types import NON
 
@@ -30,11 +31,12 @@ class CoapDiscoveryTests(unittest.TestCase):
 
     def test_non_get_wellknown_is_decoded(self):
         message = Message(
-            mtype=NON,
-            mid=0x1234,
             code=Code.GET,
-            token=b"test",
             uri="coap://224.0.1.187:5683/.well-known/core",
+            transport_tuning=aiocoap.Unreliable,
+            _mid=0x1234,
+            _mtype=NON,
+            _token=b"test",
         )
         result = decode_discovery_request(message.encode())
         self.assertIsNotNone(result)
@@ -44,11 +46,12 @@ class CoapDiscoveryTests(unittest.TestCase):
 
     def test_con_get_is_ignored(self):
         message = Message(
-            mtype=0,
-            mid=0x1234,
             code=Code.GET,
-            token=b"test",
             uri="coap://224.0.1.187:5683/.well-known/core",
+            transport_tuning=aiocoap.Reliable,
+            _mid=0x1234,
+            _mtype=0,
+            _token=b"test",
         )
         self.assertIsNone(decode_discovery_request(message.encode()))
 
@@ -57,11 +60,12 @@ class CoapDiscoveryTests(unittest.TestCase):
 
     def test_rt_filter_returns_only_matching_resource(self):
         message = Message(
-            mtype=NON,
-            mid=0x1234,
             code=Code.GET,
-            token=b"test",
             uri="coap://224.0.1.187:5683/.well-known/core?rt=time.core",
+            transport_tuning=aiocoap.Unreliable,
+            _mid=0x1234,
+            _mtype=NON,
+            _token=b"test",
         )
         decoded = decode_discovery_request(message.encode())
         self.assertIsNotNone(decoded)
