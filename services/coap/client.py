@@ -162,22 +162,40 @@ async def access_resource(ctx, ip, port, path):
         print(f"Erro ao acessar {path} em {ip}:{port}: {error}")
 
 
-async def observe_sensor(ctx, ip, port):
-    uri = f"coap://{ip}:{port}/sensor"
+async def observe_resource(ctx, ip, port, path):
+    uri = f"coap://{ip}:{port}{path}"
     request = Message(code=Code.GET, uri=uri, observe=0)
     try:
         pending = ctx.request(request)
         first = await asyncio.wait_for(pending.response, timeout=5)
-        print(f"OBSERVE /sensor de {ip}:{port} -> {first.code}: {first.payload.decode(errors='replace')}")
+        print(f"OBSERVE {path} de {ip}:{port} -> {first.code}: {first.payload.decode(errors='replace')}")
         count = 0
         async for update in pending.observation:
-            print(f"OBSERVE /sensor de {ip}:{port} -> {update.code}: {update.payload.decode(errors='replace')}")
+            print(f"OBSERVE {path} de {ip}:{port} -> {update.code}: {update.payload.decode(errors='replace')}")
             count += 1
             if count >= 4:
                 pending.observation.cancel()
                 break
     except Exception as error:
-        print(f"Erro no observe de /sensor em {ip}:{port}: {error}")
+        print(f"Erro no observe de {path} em {ip}:{port}: {error}")
+
+
+async def consume_discovered_servers(ctx, servers):
+    for server in servers:
+        ip = server["ip"]
+        port = server["port"]
+        print(f"\nConsumindo serviços de {ip}:{port}")
+        for link in server["resources"].links:
+            path = link.href
+            if not path.startswith("/"):
+                print(f"Recurso CoAP ignorado: caminho relativo inválido {path!r}")
+                continue
+
+            attributes = dict(link.attr_pairs)
+            if "obs" in attributes:
+                await observe_resource(ctx, ip, port, path)
+            else:
+                await access_resource(ctx, ip, port, path)
 
 
 async def main():
@@ -197,15 +215,10 @@ async def main():
         for link in server["resources"].links:
             print(f"      {link}")
 
-    target = found[0]
-    ip = target["ip"]
-    port = target["port"]
-    print(f"\nUsando primeiro servidor descoberto: {ip}:{port}\n")
-
-    await access_resource(ctx, ip, port, "/.well-known/core")
-    await access_resource(ctx, ip, port, "/time")
-    await observe_sensor(ctx, ip, port)
-    await ctx.shutdown()
+    try:
+        await consume_discovered_servers(ctx, found)
+    finally:
+        await ctx.shutdown()
 
 
 if __name__ == "__main__":
