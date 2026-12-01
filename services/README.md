@@ -11,20 +11,17 @@ file: it says what the script does and how to run it.
 
 ## How to run
 
-`<ip>` is the IP of **this machine on the LAN** (not `127.0.0.1`, because multicast needs a
-real network interface). `<name>` must be different on every server.
-
 ```bash
 uv sync
 
-# servers
-uv run services/coap/server.py                    # optional: [host] [port]
-uv run services/mdns/publisher.py <ip> <name>
+# servers; all scripts detect a usable LAN IPv4 address
+uv run services/coap/server.py
+uv run services/mdns/publisher.py
 uv run services/ssdp/server.py
 
-# clients
-uv run services/coap/client.py <server-ip>        # CoAP does not discover: it needs the address
-uv run services/mdns/browser.py <ip> [seconds]    # default 5 s
+# clients; discovery is multicast and needs no server addresses
+uv run services/coap/client.py
+uv run services/mdns/browser.py                   # listens for 5 s
 uv run services/ssdp/client.py
 ```
 
@@ -39,8 +36,8 @@ On the Alpine nodes you normally do not call these directly: use the scripts in
   new value every second.
 - **CoAP client**: asks for the resource list and the time, then observes `/sensor` for 5
   updates.
-- **mDNS publisher**: announces the service `<name>._myservice._tcp.local.` on the LAN. On
-  Ctrl+C or SIGTERM it announces that the service is gone ("goodbye").
+- **mDNS publisher**: announces a MAC-derived instance of `_myservice._tcp.local.` on the
+  LAN. On Ctrl+C or SIGTERM it announces that the service is gone ("goodbye").
 - **mDNS browser**: listens for announcements and prints `FOUND` / `REMOVED` lines.
 - **SSDP server**: uses `ssdpy` for its IPv4 SSDP socket and `ssdp:alive` announcements,
   answers valid M-SEARCH requests with HTTP 200 responses, and serves the UPnP device
@@ -55,6 +52,7 @@ On the Alpine nodes you normally do not call these directly: use the scripts in
   byebye notifications during its fixed seven-second discovery window.
 - mDNS advertises TCP port 8080 for discovery testing; no application is listening on that
   port.
-- The CoAP client does not find servers by itself; it must be given their IP.
+- CoAP sends NON GET discovery requests to `224.0.1.187:5683`, collects responses for 7 s,
+  then uses the response source address for unicast access.
 - The service port numbers are fixed in the code: CoAP 5683 (UDP), mDNS service 8080
   (advertised only, nothing listens there), SSDP description 8000 (HTTP).

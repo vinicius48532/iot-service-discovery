@@ -5,8 +5,11 @@ come from the GNS3 host clock; never compute latencies from timestamps taken ins
 different VMs, whose clocks are not synchronised).
 
 **Reference time `t0`**: timestamp of the consumer's first discovery packet.
-SSDP: the M-SEARCH. mDNS: the first PTR query for the service type. CoAP: the first request
-(`GET /.well-known/core`).
+SSDP: the first M-SEARCH. mDNS: the first PTR query for `_myservice._tcp.local.`. CoAP:
+the NON GET to `224.0.1.187:5683` for `/.well-known/core`.
+
+The clients use fixed discovery windows: SSDP 7 s, mDNS 5 s, and CoAP 7 s. The protocol
+timers below are part of the measured discovery time, not network latency.
 
 | # | Metric | Why it matters |
 |---|--------|----------------|
@@ -22,30 +25,40 @@ SSDP: the M-SEARCH. mDNS: the first PTR query for the service type. CoAP: the fi
 Time from `t0` to the response of the **last** server to answer (both servers discovered).
 Also report the time to the **first** response.
 
-- SSDP: M-SEARCH to the responses of both servers (`udp.port == 1900`).
-- mDNS: first query to the answers of both instances (`mdns`).
-- CoAP: the `/.well-known/core` request/response with each server (the client contacts the
-  servers one after the other; use only that exchange, not the rest of the client sequence).
+- SSDP: first M-SEARCH to the last matching HTTP 200 response from both servers
+  (`udp.port == 1900`). The client sends three M-SEARCH requests one second apart; the
+  server delays each response randomly within MX=2 s.
+- mDNS: first PTR query to the records resolving both instances (PTR, SRV, TXT, and address;
+  `mdns`).
+- CoAP: multicast NON GET to the last matching NON 2.05 response from both servers. Each
+  server applies a random 0-5 s Leisure before responding; responses are collected without
+  sequential unicast queries.
 
 ## M2 - Time to usable information
 
 Time from `t0` until the consumer holds what it needs to reach the service (host, port, and
 how to query it).
 
-- SSDP: M-SEARCH, then the HTTP GET of the `LOCATION` XML (a TCP handshake plus the request;
-  filter `http.request or http.response`). Expected: about 3 round trips.
-- mDNS: PTR query until the SRV, TXT and address records have arrived (often in the same
-  response as additional records). Expected: about 1 round trip.
-- CoAP: the `/.well-known/core` response lists the resources, so M2 is close to M1.
-  Expected: about 1 round trip.
+- SSDP: wait for matching M-SEARCH responses, then download and parse the XML from each
+  distinct `LOCATION` (include TCP and HTTP packets, e.g. `tcp.port == 8000`). Count until
+  the last XML is parsed; the current client performs these downloads after its 7 s search
+  window. This is roughly one discovery round trip plus a TCP handshake and HTTP exchange
+  per device.
+- mDNS: PTR query until SRV, TXT, and address records provide the endpoint. The advertised
+  TCP port is 8080; there is no application listener on that port, so this metric measures
+  discovery information only.
+- CoAP: the link-format response includes resource paths and attributes. Use each response's
+  source IP and port (5683) as the endpoint; M2 is the arrival of the last matching response
+  and is therefore close to M1.
 
 These expectations are hypotheses to verify, not results.
 
 ## M3 - Success rate
 
-Servers found (out of 2) within the client's window (SSDP client: 3 s idle timeout, mDNS
-browser: 5 s total). Across repeated runs, report the percentage of runs in which both
-servers were found. Record the window next to the result.
+Servers found (out of 2) within the fixed windows (SSDP: 7 s, mDNS: 5 s, CoAP: 7 s). For
+SSDP, count a server after receiving its valid matching 200 response; for CoAP, count a
+valid matching multicast response. Across repeated runs, report the percentage of runs in
+which both servers were found and include the window.
 
 ## M4 - Overhead
 
@@ -54,12 +67,14 @@ by multicast versus unicast. Include retransmissions and duplicate packets. Filt
 protocol port and addresses to exclude unrelated traffic (ARP, background).
 
 Also report message sizes (mean and maximum): DNS messages are binary, SSDP uses text
-headers similar to HTTP, CoAP is binary with a 4-byte header.
+headers similar to HTTP, CoAP is binary with a 4-byte header. Include CoAP discovery
+multicast on `224.0.1.187:5683` and SSDP XML retrieval on TCP port 8000 where applicable.
 
 ## M5 - Application-level latency and jitter
 
 - **RTT per exchange**: response time minus request time, on the consumer capture. CoAP:
-  pair requests and responses by message ID or token. SSDP and mDNS: query to each answer.
+  pair responses to the multicast request by token. SSDP: pair each response with the
+  preceding M-SEARCH; mDNS: query to answer.
   Report mean, standard deviation and 95th percentile; compare with the measured RTT from the
   ping calibration.
 - **Notification jitter (CoAP Observe)**: inter-arrival times of the `/sensor` notifications at
@@ -78,20 +93,26 @@ Qualitative plus one timing per protocol:
 
 | Event | mDNS | SSDP (ssdpy + project handling) | CoAP |
 |-------|------|--------------|------|
-| Server arrives while the consumer is listening | Announcements (push); time until `browser.py` prints `FOUND` | `ssdp:alive` announcement; time until the SSDP client records it | Not applicable (unicast) |
-| Server leaves | Goodbye packet (TTL 0); time until `REMOVED` is printed | `ssdp:byebye` announcement; time until the SSDP client removes the cache entry | Not applicable |
+| Server arrives while the consumer is listening | Announcements (push); time until `browser.py` prints `FOUND` | `ssdp:alive` announcement; time until the client records it | Not passively detected; discovery is client-initiated |
+| Server leaves | Goodbye packet (TTL 0); time until `REMOVED` is printed | `ssdp:byebye` announcement; client removes the matching cache entry | Not passively detected |
 
-mDNS goodbyes can be found with the filter `mdns && dns.resp.ttl == 0`.
+mDNS goodbyes can be found with the filter `mdns && dns.resp.ttl == 0`. SSDP sends its
+first alive after a random 0-5 s startup delay and renews every 720 s; byebye is sent when
+the server stops. The SSDP client listens only during its seven-second discovery run, so
+arrival/departure events outside that window are not detected by this short-lived client.
 
 ## Extraction
 
 ```sh
 # packet list with times, endpoints and sizes
-tshark -r ssdp_stable_01.pcapng -Y "udp.port == 1900" \
+tshark -r ssdp_stable_01.pcapng -Y "udp.port == 1900 || tcp.port == 8000" \
   -T fields -e frame.time_relative -e ip.src -e ip.dst -e frame.len
 
 tshark -r mdns_stable_01.pcapng -Y mdns \
   -T fields -e frame.time_relative -e ip.src -e dns.flags.response -e dns.qry.name -e frame.len
+
+tshark -r coap_stable_01.pcapng -Y "coap && udp.port == 5683" \
+  -T fields -e frame.time_relative -e ip.src -e ip.dst -e coap.type -e coap.code -e frame.len
 
 # totals
 tshark -r file.pcapng -q -z conv,udp     # UDP conversations: packets and bytes

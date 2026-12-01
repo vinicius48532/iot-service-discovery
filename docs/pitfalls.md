@@ -32,8 +32,18 @@ this is longer than its MX window but is not a full cache lifetime.
 
 ## Protocol timers
 
-mDNS probing at registration and the mDNS response delay for shared records are protocol
-behaviour. Report them separately from network time.
+Discovery timings include protocol/library delays as well as network delay:
+
+- CoAP servers randomize multicast responses over 0-5 s (Leisure); the client listens for
+  7 s.
+- SSDP uses MX 2 s in the client (server delay 0-2 s); the client listens for 7 s. The
+  server sends its first alive after a random 0-5 s delay and renews every 720 s.
+- Zeroconf 0.154.0 adds a random 150-250 ms before its first service-registration probe,
+  sends three probes 500 ms apart, then sends three registration announcements 225 ms
+  apart. It may also delay/coalesce multicast responses, with aggregation windows of
+  500 ms and 200 ms. The browser listens for 5 s.
+
+Include these values in reports rather than attributing them to the emulated link.
 
 ## Emulation effects
 
@@ -53,5 +63,5 @@ report median and 95th percentile, or state the limitation.
 
 - The services were validated on a single host without IPv6 (including a simulated second
   server). They have not been run on real Alpine nodes or through GNS3 switches.
-- The CoAP IPv6 path (`udp6`, the default when the kernel has IPv6) was not exercised.
+- No multi-node Alpine/GNS3 packet-capture acceptance run has been performed.
 - No DTLS or OSCORE; the services are simple mocks.

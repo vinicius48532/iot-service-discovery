@@ -38,8 +38,9 @@ uv run services/ssdp/server.py
 uv run services/ssdp/client.py
 ```
 
-The same pattern works for `services/mdns/` and `services/coap/`. Each script is short and
-commented; how to run them is described in [`services/README.md`](services/README.md).
+The mDNS and CoAP scripts follow the same no-argument pattern and detect their local IPv4
+address. Each script is short and commented; see
+[`services/README.md`](services/README.md) for details.
 
 ## Documentation
 

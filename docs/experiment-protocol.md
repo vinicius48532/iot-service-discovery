@@ -51,10 +51,10 @@ protocol's traffic and CPU use do not pollute another one's capture.
    it, the first unicast packet (SSDP response, CoAP GET) includes an ARP resolution and
    distorts the measurement.
 4. Start a capture on the chosen link (GNS3: right-click the link, *Start capture*).
-5. On the servers: `PROTO=<proto> sh deploy/alpine/run-server.sh <ip> <name>`. Wait a few
-   seconds (mDNS probes and announces when registering). To measure registration, start the
-   capture *before* this step.
-6. On the consumer: `PROTO=<proto> sh deploy/alpine/consumer.sh <consumer-ip> [server-ips]`.
+5. On the servers: `PROTO=<proto> sh deploy/alpine/run-server.sh`. The scripts detect IPv4
+   addresses and need no IP/name arguments. Wait a few seconds (mDNS probes and announces
+   when registering). To measure registration, start the capture *before* this step.
+6. On the consumer: `PROTO=<proto> sh deploy/alpine/consumer.sh`.
 7. To measure service departure: `sh deploy/alpine/stop-server.sh` and watch for mDNS
    goodbye and SSDP `ssdp:byebye` announcements.
 8. Stop the capture. Save it as `experiments/captures/<protocol>_<scenario>_<nn>.pcapng`

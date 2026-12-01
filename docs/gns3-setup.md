@@ -43,8 +43,7 @@ sh deploy/alpine/setup.sh   # apk add python3 py3-pip + .venv with aiocoap, zero
 ```
 
 The nodes do not need `uv`: the setup script installs the three libraries with `pip`.
-Check `python3 --version` on the node; the scripts use no syntax newer than Python 3.8,
-and pip will complain if a library needs a newer interpreter.
+The project requires Python 3.12 or newer; check `python3 --version` on each node.
 
 If Alpine runs in **diskless / RAM** mode (booted from the ISO), everything is lost on
 power-off: install to disk (`setup-alpine`, `sys` mode) or use `lbu commit`.
@@ -60,27 +59,25 @@ or pasting through the console. Copy at least `services/` and `deploy/` and keep
 
 ```sh
 # server1
-sh deploy/alpine/run-server.sh 192.168.10.11 server1
+sh deploy/alpine/run-server.sh
 # server2
-sh deploy/alpine/run-server.sh 192.168.10.12 server2
+sh deploy/alpine/run-server.sh
 ```
 
-The name is used for the mDNS instance (`server1._myservice._tcp.local.`), the mDNS host
-name (`server1.local.`) and a stable SSDP UUID (same name, same USN). Logs go to `logs/`.
-Stop with `sh deploy/alpine/stop-server.sh`.
+Each service detects the node's IPv4 address. mDNS and SSDP instance identities are derived
+from the interface MAC (with an IPv4 fallback); ensure cloned VMs have distinct MAC
+addresses. Logs go to `logs/`. Stop with `sh deploy/alpine/stop-server.sh`.
 
 ## 5. Discover from the consumer
 
 ```sh
-PROTO=ssdp sh deploy/alpine/consumer.sh 192.168.10.10
-PROTO=mdns sh deploy/alpine/consumer.sh 192.168.10.10
-PROTO=coap sh deploy/alpine/consumer.sh 192.168.10.10 192.168.10.11 192.168.10.12
+PROTO=ssdp sh deploy/alpine/consumer.sh
+PROTO=mdns sh deploy/alpine/consumer.sh
+PROTO=coap sh deploy/alpine/consumer.sh
 ```
 
-The **first argument is the consumer's own LAN IP** (so multicast leaves through the right
-interface). The server IPs are only needed by CoAP, which here is unicast: the client must
-already know the server address. SSDP and mDNS discover the servers by themselves.
-Expected: **2** devices from SSDP and **2** instances from mDNS.
+Clients detect their own IPv4 address and discover servers by multicast; no server IPs are
+passed. Expected: **2** devices/instances from each protocol.
 
 `PROTO` (`all` by default, `coap`, `mdns` or `ssdp`) works the same way in `run-server.sh`
 and `consumer.sh`.
@@ -90,9 +87,9 @@ and `consumer.sh`.
 - **SSDP finds nothing but mDNS works:** IGMP snooping without a querier (see
   [pitfalls](pitfalls.md#igmp-snooping)).
 - **Nothing across sw1 and sw2:** check VLAN / trunk between the switches.
-- **mDNS `NonUniqueNameException` on start:** two servers started with the same name (the second argument of `run-server.sh`).
-- **CoAP `Address family not supported`:** kernel without IPv6; the scripts already use the
-  IPv4 fallback (which has consequences, see [pitfalls](pitfalls.md#coap-ipv4-fallback)).
-- **Wrong interface / extra NICs (e.g. NAT):** always pass the LAN interface IP to the
-  scripts.
+- **mDNS `NonUniqueNameException` on start:** cloned servers may have duplicate MAC
+  addresses; assign each VM a distinct MAC.
+- **Wrong interface / extra NICs (e.g. NAT):** IP detection checks common LAN interface
+  names before using the system's IPv4 route. Put the LAN interface first or remove/disable
+  the NAT interface while testing.
 - **Containers on a bridge network** usually do not forward multicast; use host networking.

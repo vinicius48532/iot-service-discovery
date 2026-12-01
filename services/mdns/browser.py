@@ -22,7 +22,7 @@ except ImportError:
 # Configurações fixas (sem argumentos de linha de comando)
 # =============================================================================
 SERVICE_TYPE = "_myservice._tcp.local."
-LISTEN_SECONDS = 15  # tempo de escuta em segundos
+LISTEN_SECONDS = 5  # Discovery window used for the protocol comparison
 
 
 def get_interface_ip(ifname):
