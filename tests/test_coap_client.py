@@ -3,7 +3,6 @@ import socket
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -12,7 +11,6 @@ from aiocoap import Code, Message
 from aiocoap.numbers.types import NON
 
 from services.coap.client import parse_link_format, receive_datagram
-from services.coap.client import consume_discovered_servers
 from services.coap.server import build_discovery_link_format
 from aiocoap import resource
 
@@ -68,44 +66,6 @@ class CoapResponseParsingTests(unittest.TestCase):
         self.assertEqual(decoded.token, token)
         self.assertEqual(decoded.opt.content_format, 40)
         self.assertIsNotNone(parse_link_format(decoded.payload))
-
-
-class CoapServiceConsumptionTests(unittest.IsolatedAsyncioTestCase):
-    async def test_consumes_every_advertised_resource_on_every_server(self):
-        links = parse_link_format(
-            b'</.well-known/core>,</time>;rt="time.core",'
-            b'</sensor>;rt="temperature.sensor";obs'
-        )
-        servers = [
-            {"ip": "192.0.2.10", "port": 5683, "resources": links},
-            {"ip": "192.0.2.11", "port": 5683, "resources": links},
-        ]
-        get_resource = AsyncMock()
-        observe_resource = AsyncMock()
-        ctx = object()
-
-        with (
-            patch("services.coap.client.access_resource", get_resource),
-            patch("services.coap.client.observe_resource", observe_resource),
-        ):
-            await consume_discovered_servers(ctx, servers)
-
-        self.assertEqual(
-            get_resource.await_args_list,
-            [
-                unittest.mock.call(ctx, "192.0.2.10", 5683, "/.well-known/core"),
-                unittest.mock.call(ctx, "192.0.2.10", 5683, "/time"),
-                unittest.mock.call(ctx, "192.0.2.11", 5683, "/.well-known/core"),
-                unittest.mock.call(ctx, "192.0.2.11", 5683, "/time"),
-            ],
-        )
-        self.assertEqual(
-            [(call.args[1], call.args[2], call.args[3]) for call in observe_resource.await_args_list],
-            [
-                ("192.0.2.10", 5683, "/sensor"),
-                ("192.0.2.11", 5683, "/sensor"),
-            ],
-        )
 
 
 if __name__ == "__main__":

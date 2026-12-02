@@ -48,7 +48,7 @@ protocol's traffic and CPU use do not pollute another one's capture.
 1. Stop everything on the servers: `sh deploy/alpine/stop-server.sh`.
 2. Set the scenario filter and calibrate it (above).
 3. **Warm up ARP**, outside the capture: from the consumer, `ping -c 2` both servers. Without
-   it, the first unicast packet (SSDP response, CoAP GET) includes an ARP resolution and
+   it, the first unicast packet (for example, an SSDP response) includes an ARP resolution and
    distorts the measurement.
 4. Start a capture on the chosen link (GNS3: right-click the link, *Start capture*).
 5. On the servers: `PROTO=<proto> sh deploy/alpine/run-server.sh`. The scripts detect IPv4

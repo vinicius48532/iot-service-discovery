@@ -13,8 +13,8 @@ images may.
 ## CoAP IPv4 transports
 
 CoAP discovery uses IPv4 multicast at `224.0.1.187:5683`; the server also listens for
-unicast requests on its detected IPv4 address. The client uses aiocoap's `simple6`
-transport for unicast access (the discovery datagram itself uses an IPv4 socket).
+unicast requests on its detected IPv4 address. The client only discovers over multicast
+using its own IPv4 socket; it does not create an aiocoap context for unicast access.
 
 ## mDNS name conflicts
 

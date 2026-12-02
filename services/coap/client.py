@@ -7,7 +7,7 @@ import socket
 import struct
 
 import aiocoap
-from aiocoap import Code, Context, Message
+from aiocoap import Code, Message
 from aiocoap.numbers.types import NON
 from aiocoap.util.linkformat import parse
 
@@ -152,61 +152,13 @@ async def discover_multicast(local_ip):
             for (ip, port), link_format in found.items()]
 
 
-async def access_resource(ctx, ip, port, path):
-    uri = f"coap://{ip}:{port}{path}"
-    req = Message(code=Code.GET, uri=uri)
-    try:
-        response = await asyncio.wait_for(ctx.request(req).response, timeout=5)
-        print(f"GET {path} de {ip}:{port} -> {response.code}: {response.payload.decode(errors='replace')}")
-    except Exception as error:
-        print(f"Erro ao acessar {path} em {ip}:{port}: {error}")
-
-
-async def observe_resource(ctx, ip, port, path):
-    uri = f"coap://{ip}:{port}{path}"
-    request = Message(code=Code.GET, uri=uri, observe=0)
-    try:
-        pending = ctx.request(request)
-        first = await asyncio.wait_for(pending.response, timeout=5)
-        print(f"OBSERVE {path} de {ip}:{port} -> {first.code}: {first.payload.decode(errors='replace')}")
-        count = 0
-        async for update in pending.observation:
-            print(f"OBSERVE {path} de {ip}:{port} -> {update.code}: {update.payload.decode(errors='replace')}")
-            count += 1
-            if count >= 4:
-                pending.observation.cancel()
-                break
-    except Exception as error:
-        print(f"Erro no observe de {path} em {ip}:{port}: {error}")
-
-
-async def consume_discovered_servers(ctx, servers):
-    for server in servers:
-        ip = server["ip"]
-        port = server["port"]
-        print(f"\nConsumindo serviços de {ip}:{port}")
-        for link in server["resources"].links:
-            path = link.href
-            if not path.startswith("/"):
-                print(f"Recurso CoAP ignorado: caminho relativo inválido {path!r}")
-                continue
-
-            attributes = dict(link.attr_pairs)
-            if "obs" in attributes:
-                await observe_resource(ctx, ip, port, path)
-            else:
-                await access_resource(ctx, ip, port, path)
-
-
 async def main():
     local_ip = get_local_ip()
-    ctx = await Context.create_client_context(transports=["simple6"])
     print(f"IP local detectado: {local_ip}")
     found = await discover_multicast(local_ip)
 
     if not found:
         print("Nenhum servidor CoAP encontrado via multicast.")
-        await ctx.shutdown()
         return
 
     print(f"\n{len(found)} servidor(es) descoberto(s):")
@@ -214,11 +166,6 @@ async def main():
         print(f"  - {server['ip']}:{server['port']}")
         for link in server["resources"].links:
             print(f"      {link}")
-
-    try:
-        await consume_discovered_servers(ctx, found)
-    finally:
-        await ctx.shutdown()
 
 
 if __name__ == "__main__":

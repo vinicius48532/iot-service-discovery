@@ -34,8 +34,8 @@ On the Alpine nodes you normally do not call these directly: use the scripts in
   `/.well-known/core` (list of resources, the CoAP discovery), `/time` (current time) and
   `/sensor` (fake temperature). A client can *observe* `/sensor` and then the server pushes a
   new value every second.
-- **CoAP client**: asks for the resource list and the time, then observes `/sensor` for 5
-  updates.
+- **CoAP client**: discovers servers via multicast and prints each server's address and
+  advertised resource links; it does not access the resources.
 - **mDNS publisher**: announces a MAC-derived instance of `_myservice._tcp.local.` on the
   LAN. On Ctrl+C or SIGTERM it announces that the service is gone ("goodbye").
 - **mDNS browser**: listens for announcements and prints `FOUND` / `REMOVED` lines.
@@ -61,6 +61,6 @@ On the Alpine nodes you normally do not call these directly: use the scripts in
 - mDNS advertises TCP port 8080 for discovery testing; no application is listening on that
   port.
 - CoAP sends NON GET discovery requests to `224.0.1.187:5683`, collects responses for 7 s,
-  then uses the response source address for unicast access.
+  then prints the responding servers and their resource links.
 - The service port numbers are fixed in the code: CoAP 5683 (UDP), mDNS service 8080
   (advertised only, nothing listens there), SSDP description 8000 (HTTP).

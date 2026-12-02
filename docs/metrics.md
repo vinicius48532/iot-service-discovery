@@ -79,10 +79,9 @@ multicast on `224.0.1.187:5683` and SSDP XML retrieval on TCP port 8000 where ap
   preceding M-SEARCH; mDNS: query to answer.
   Report mean, standard deviation and 95th percentile; compare with the measured RTT from the
   ping calibration.
-- **Notification jitter (CoAP Observe)**: inter-arrival times of the `/sensor` notifications at
-  the consumer. The server pushes a new value every second, so the expected period is 1 s. Jitter =
-  standard deviation of the inter-arrival times. Compare it with the `stable` scenario to
-  isolate the effect of the network from the server's own timer and Python scheduling.
+- **Notification jitter (CoAP Observe)**: no longer measured by the client. The client now
+  stops after discovery and does not request Observe notifications from `/sensor`, so there
+  are no client-side notification arrivals to measure. No replacement script is provided.
 - **Jitter propagation**: observed jitter divided by configured jitter (undefined for 0 ms;
   report the absolute value instead).
 
